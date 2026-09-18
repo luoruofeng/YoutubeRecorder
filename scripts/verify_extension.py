@@ -18,7 +18,11 @@ YouTube Recorder 扩展静态自检（任务 20 的自动化部分）。
      弹窗（popup）；content.js 只允许上报数据，不得创建可见 DOM；唯一允许在页面里
      创建 DOM 的是 content/guard.js —— 录制期交互锁定遮罩，且必须按播放器画面矩形
      挖洞（不覆盖被录画面）、仅在录制会话期间存在、结束即移除。
-"""
+  8. 字幕导出（阶段十四）：必须强制端上（本机）语音识别（processLocally = true，
+     绝不静默回退到云端识别）；语言包查询 / 安装必须与识别实例使用同一组选项
+     （不得传 quality）；SRT / TXT 双产物；音频与字幕两条旁路经 composeBypasses
+     组合，主播放只执行一次。
+  """
 import json
 import os
 import re
@@ -67,6 +71,7 @@ editor_required = [
     "editor/audio-export.js",
     "editor/pcm-worklet.js",
     "editor/mp3-worker.js",
+    "editor/subtitle-export.js",
     "vendor/lamejs.min.js",
     "shared/pending-video.js",
 ]
@@ -265,7 +270,8 @@ def load_sites_registry():
         "const L = window.YRSites;"
         "if (!L || !Array.isArray(L.SITES)) { console.error('SITES 未暴露'); process.exit(2); }"
         "console.log(JSON.stringify(L.SITES.map(s => ({"
-        "id: s.id, filePrefix: s.filePrefix || '', hosts: (s.hostSuffixes || [])}))))"
+        "id: s.id, filePrefix: s.filePrefix || '', hosts: (s.hostSuffixes || []),"
+        "home: s.home || ''}))))"
     )
     res = subprocess.run(
         ["node", "-e", probe, os.path.join(SRC, "shared", "sites.js")],
@@ -287,6 +293,13 @@ else:
     check(
         all(bool(s["hosts"]) for s in registry),
         "注册表每条记录 hostSuffixes 非空（第 0 项为站点主域名）",
+    )
+    # 10.0 每站点都必须有官网主页地址：弹窗「进入视频主页面」面板按注册表逐条生成入口，
+    # 漏填会让该站点的按钮点了没反应（sites.js 虽有按主域名的兜底拼接，但主页仍应显式登记）。
+    check(
+        all(str(s.get("home", "")).startswith("https://") for s in registry),
+        "注册表每条记录 home 为官网主页地址（弹窗「进入视频主页面」跳转入口）",
+        "missing=" + ",".join(s["id"] for s in registry if not str(s.get("home", "")).startswith("https://")),
     )
 
     # 10.1 offscreen.js 输出文件名前缀表（每站点键与值都要一致）
@@ -369,6 +382,63 @@ audio_pos = editor_html.find('src="editor/audio-export.js"')
 check(
     lame_pos != -1 and audio_pos != -1 and lame_pos < audio_pos,
     "editor.html 先加载本地编码器、再加载音频导出模块",
+)
+
+print("== 12. 字幕导出：端上（本机）语音识别通路（阶段十四） ==")
+subtitle_code = strip_comments(read("editor/subtitle-export.js"))
+check("window.YRSubtitleExport" in subtitle_code, "editor/subtitle-export.js 对外暴露 YRSubtitleExport")
+check(
+    "processLocally = true" in subtitle_code and "processLocally = false" not in subtitle_code,
+    "强制端上识别（processLocally = true），绝不回退云端识别",
+)
+check(
+    "available(" in subtitle_code and "install(" in subtitle_code,
+    "语言包可用性查询（available）与安装（install）均在本模块内",
+)
+check(
+    "quality" not in subtitle_code,
+    "语言包查询 / 安装与识别使用同一组选项（不得传 quality：识别实例没有该开关，"
+    "传了会与 start() 实际使用的默认档错配，导致识别 language-not-supported）",
+)
+check(
+    "function toSrt" in subtitle_code and "function toTxt" in subtitle_code,
+    "同时产出 SRT 与 TXT 两种字幕内容",
+)
+check(
+    "function probe" in subtitle_code and "reason" in subtitle_code,
+    "能力不可用时如实给出原因（不做无法兑现的承诺）",
+)
+
+exporter_code = strip_comments(read("editor/exporter.js"))
+check("YRSubtitleExport" in exporter_code, "exporter 通过 YRSubtitleExport 采集字幕")
+check(
+    "composeBypasses" in exporter_code and "exportSubtitle" in exporter_code,
+    "音频 / 字幕旁路经 composeBypasses 组合（主播放只执行一次）",
+)
+
+editor_code = strip_comments(read("editor/editor.js"))
+check("YRSubtitleExport" in editor_code, "editor.js 接入字幕模块")
+check(
+    "openLangModal" in editor_code and "ensureLangReady" in editor_code,
+    "勾选 / 换语言 / 保存前均经语言包检查，未就绪时以模态框提示下载",
+)
+check(
+    "opt-subtitle" in read("editor.html") and "lang-modal" in read("editor.html"),
+    "editor.html 含字幕勾选项与语言包提示模态框",
+)
+check(
+    "lang-modal-progress" in editor_html and "lang-modal-steps" in editor_html,
+    "editor.html 含语言包下载进度区（不确定进度条 + 阶段指示 + 存活信号）",
+)
+check(
+    "openDownloadModal" in editor_code and "INSTALL_POLL_MS" in editor_code,
+    "editor.js 在下载期间驱动进度 UI（计时 + 状态复核），不伪造百分比",
+)
+sub_pos = editor_html.find('src="editor/subtitle-export.js"')
+exp_pos = editor_html.find('src="editor/exporter.js"')
+check(
+    sub_pos != -1 and exp_pos != -1 and sub_pos < exp_pos,
+    "editor.html 先加载字幕模块、再加载导出内核（exporter 依赖它）",
 )
 
 print()

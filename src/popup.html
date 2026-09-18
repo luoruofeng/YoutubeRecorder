@@ -193,6 +193,18 @@
         background: rgba(107, 161, 255, 0.12);
       }
     }
+    /* 次要按钮禁用态：保留「描边按钮」轮廓，只淡化文字（不加蓝色边框，避免看起来仍可点） */
+    .yr-btn-ghost:disabled {
+      background: transparent;
+      color: #a8a8a8;
+      border-color: rgba(0, 0, 0, 0.12);
+    }
+    @media (prefers-color-scheme: dark) {
+      .yr-btn-ghost:disabled {
+        color: #7a7a7a;
+        border-color: rgba(255, 255, 255, 0.16);
+      }
+    }
 
     .yr-tip {
       margin: 12px 0 0;
@@ -266,6 +278,7 @@
   <button id="yr-primary" class="yr-btn" type="button">开始录制</button>
   <button id="yr-select" class="yr-btn yr-btn-ghost" type="button">框选录制</button>
   <button id="yr-reset" class="yr-btn yr-btn-ghost" type="button" hidden>强制复位并重新开始</button>
+  <button id="yr-sites" class="yr-btn yr-btn-ghost" type="button">进入视频主页面</button>
 
   <p id="yr-hk-hint" class="yr-hk-hint" hidden></p>
 
@@ -292,6 +305,7 @@
   <script src="shared/sites.js"></script>
   <script src="shared/countdown.js"></script>
   <script src="popup/settings.js"></script>
+  <script src="popup/sites-menu.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

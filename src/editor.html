@@ -81,13 +81,52 @@
       <input type="checkbox" id="opt-audio" checked />
       <span id="audio-label">同时保存音频</span>
     </label>
+    <label class="ed-audio" id="subtitle-opt" title="">
+      <input type="checkbox" id="opt-subtitle" />
+      <span id="subtitle-label">生成 TXT / SRT 字幕</span>
+    </label>
+    <label class="ed-audio ed-lang" id="subtitle-lang-opt" title="字幕识别语言（决定需要下载哪个端上语言包）">
+      <span class="ed-name-label">语言</span>
+      <select id="opt-subtitle-lang"></select>
+    </label>
+    <!-- Chrome 未提供删除端上识别语言包的接口（SpeechRecognition 只有 available() /
+         install()），因此这里只做「重新下载并重新验证」，并在提示里给出 Chrome 侧的移除入口。 -->
+    <button
+      id="btn-subtitle-pack"
+      class="ed-btn ed-btn-ghost ed-pack"
+      type="button"
+      title="重新下载并验证当前语言的端上识别语言包"
+    >
+      重装语言包
+    </button>
     <button id="btn-save" class="ed-btn ed-btn-primary ed-save" type="button" disabled>保存并替换原文件</button>
   </footer>
+
+  <!-- 语言包检查 / 下载提示模态框（扩展自有页面，不注入任何站点） -->
+  <div class="ed-modal" id="lang-modal" hidden role="dialog" aria-modal="true" aria-labelledby="lang-modal-title">
+    <div class="ed-modal-card">
+      <h2 class="ed-modal-title" id="lang-modal-title">—</h2>
+      <p class="ed-modal-desc" id="lang-modal-desc"></p>
+
+      <!-- 语言包下载反馈。Chrome 的 SpeechRecognition.install() 不提供任何进度事件，
+           也拿不到字节数与网速，因此这里不伪造百分比，而是给出真实存活信号：
+           不确定进度条 + 阶段指示 + 已用时计时 + 状态复核次数（见 editor.js）。 -->
+      <div class="ed-progress-box" id="lang-modal-progress" hidden>
+        <div class="ed-bar is-indeterminate" id="lang-modal-bar"><i id="lang-modal-bar-fill"></i></div>
+        <ol class="ed-steps" id="lang-modal-steps"></ol>
+        <p class="ed-progress-meta" id="lang-modal-meta"></p>
+      </div>
+
+      <p class="ed-modal-note" id="lang-modal-note"></p>
+      <div class="ed-modal-actions" id="lang-modal-actions"></div>
+    </div>
+  </div>
 
   <script src="shared/pending-video.js"></script>
   <!-- 本地内置的纯 JS MP3 编码器（浏览器原生无 MP3 编码能力，详见 editor/audio-export.js） -->
   <script src="vendor/lamejs.min.js"></script>
   <script src="editor/trim-bar.js"></script>
+  <script src="editor/subtitle-export.js"></script>
   <script src="editor/audio-export.js"></script>
   <script src="editor/exporter.js"></script>
   <script src="editor/editor.js"></script>

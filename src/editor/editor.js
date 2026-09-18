@@ -38,6 +38,22 @@
     audioOpt: $('audio-opt'),
     audioChk: $('opt-audio'),
     audioLabel: $('audio-label'),
+    subtitleOpt: $('subtitle-opt'),
+    subtitleChk: $('opt-subtitle'),
+    subtitleLabel: $('subtitle-label'),
+    subtitleLangOpt: $('subtitle-lang-opt'),
+    subtitleLangSel: $('opt-subtitle-lang'),
+    subtitlePackBtn: $('btn-subtitle-pack'),
+    modal: $('lang-modal'),
+    mTitle: $('lang-modal-title'),
+    mDesc: $('lang-modal-desc'),
+    mNote: $('lang-modal-note'),
+    mActions: $('lang-modal-actions'),
+    mProgress: $('lang-modal-progress'),
+    mBar: $('lang-modal-bar'),
+    mBarFill: $('lang-modal-bar-fill'),
+    mSteps: $('lang-modal-steps'),
+    mMeta: $('lang-modal-meta'),
     closeBtn: $('btn-close'),
     pickBtn: $('btn-pick'),
     picker: $('file-picker'),
@@ -55,6 +71,9 @@
     exporting: false,
     saved: false,
     saveAudio: true, // 「同时保存音频」勾选状态（默认勾选，偏好持久化在 storage.sync）
+    saveSubtitle: false, // 「生成 TXT / SRT 字幕」勾选状态（默认不勾选，偏好持久化在 storage.sync）
+    subtitleLang: '', // 字幕识别语言（决定需要下载哪个端上语言包）
+    subtitleSupported: false, // 本机是否具备端上（本机离线）语音识别能力
     videoReady: false,
     watchTimer: 0,
     loadSeq: 0,
@@ -72,6 +91,20 @@
 
   function clamp(v, min, max) {
     return Math.min(max, Math.max(min, v));
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /** 秒 → `M:SS` / `H:MM:SS`（用于下载计时；与视频时间码 fmtTime 的格式刻意区分开） */
+  function fmtClock(sec) {
+    const total = Math.max(0, Math.round(Number(sec) || 0));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h) return h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+    return m + ':' + String(s).padStart(2, '0');
   }
 
   function hasFiniteDuration(video) {
@@ -299,6 +332,21 @@
   }
 
   function onKeyDown(ev) {
+    // 模态框打开时：Esc 关闭；方向键不响应（避免在弹窗背后把视频播起来）；
+    // 空格仍交给模态框内的按钮（Enter / 空格均可确认）
+    if (!ui.modal.hidden) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        resolveLangModal('cancel');
+        return;
+      }
+      if (ev.code === 'ArrowLeft' || ev.code === 'ArrowRight') {
+        ev.preventDefault();
+        return;
+      }
+      if (ev.code === 'Space' && !ui.mActions.contains(ev.target)) ev.preventDefault();
+      return;
+    }
     if (isTypingTarget(ev.target)) {
       return; // 输入场景不拦截
     }
@@ -604,8 +652,688 @@
     if (window.YRAudioExport) window.YRAudioExport.writePref(S.saveAudio);
   }
 
+  // ===================== 「生成 TXT / SRT 字幕」勾选项 =====================
+  //
+  // 与「同时保存音频」的关键差别：字幕依赖 Chrome 的**端上识别语言包**，而语言包
+  // 可能尚未安装。因此勾选 / 换语言 / 点保存这三个入口都要先过一遍语言包检查，
+  // 未就绪时用同一个模态框把「为什么」和「怎么办」讲清楚，绝不静默失败。
+
+  /** 语言包检查 / 安装是否进行中（期间禁用相关控件，避免并发操作同一状态） */
+  let subtitleBusy = false;
+  /** 勾选 / 换语言流程的去重序号：异步回调只认最后一次发起的那一轮 */
+  let subtitleSeq = 0;
+  /** 是否正在做导出前置校验（校验期间再次点击保存不应重复进入导出） */
+  let exportStarting = false;
+
+  /** 语言包下载：状态复核间隔 / 「状态无变化」提示阈值 / 成功态停留时长（ms） */
+  const INSTALL_POLL_MS = 1500;
+  const INSTALL_STALL_HINT_MS = 120000;
+  const INSTALL_SUCCESS_HOLD_MS = 1600;
+
+  /** 语言包下载的阶段指示（下标即阶段序号） */
+  const INSTALL_STEPS = ['检查语言包', '下载语言包', '校验可用性'];
+
+  /** available() 返回的状态 → 面向用户的中文说明 */
+  const INSTALL_STATE_TEXT = {
+    downloadable: '待下载',
+    downloading: '下载中',
+    available: '已就绪',
+    unavailable: '不可用',
+    unsupported: '不支持',
+    error: '检测异常',
+  };
+
+  /** 语言展示名（找不到则原样返回语言码） */
+  function langLabel(lang) {
+    const helper = window.YRSubtitleExport;
+    return helper ? helper.langLabel(lang) : String(lang || '');
+  }
+
+  /**
+   * 按运行时可探测能力刷新勾选项文案与可用性。
+   * 不可用时直接禁用并说明原因 —— 不做无法兑现的承诺（与音频勾选项同款策略）。
+   */
+  function refreshSubtitleOption() {
+    const helper = window.YRSubtitleExport;
+    const probed = helper ? helper.probe() : { ok: false, reason: '字幕模块未加载' };
+    S.subtitleSupported = probed.ok;
+
+    if (!probed.ok) {
+      ui.subtitleChk.checked = false;
+      S.saveSubtitle = false;
+      ui.subtitleChk.disabled = true;
+      ui.subtitleLangSel.disabled = true;
+      ui.subtitlePackBtn.disabled = true;
+      ui.subtitleLabel.textContent = '生成 TXT / SRT 字幕（不支持）';
+      ui.subtitleOpt.title = probed.reason + '。该能力需要较新的 Chrome（端上语音识别 + 语言包管理）。';
+      return;
+    }
+
+    ui.subtitleChk.checked = !!S.saveSubtitle;
+    ui.subtitleChk.disabled = !!S.exporting || subtitleBusy;
+    ui.subtitleLangSel.disabled = !!S.exporting || subtitleBusy;
+    ui.subtitlePackBtn.disabled = !!S.exporting || subtitleBusy;
+    ui.subtitleLabel.textContent = '生成 TXT / SRT 字幕';
+    ui.subtitleOpt.title =
+      '保存视频的同时，用本机（端上）语音识别把所选区间的语音转成 .srt 与 .txt 两个字幕文件' +
+      '（与视频同名、另存不覆盖）。识别全程在本机完成、音频不上传；时间码为近似值。';
+  }
+
+  /** 填充语言下拉框（编辑窗口生命周期内只需一次） */
+  function buildLangOptions() {
+    const helper = window.YRSubtitleExport;
+    const list = helper ? helper.LANGS : [];
+    ui.subtitleLangSel.textContent = '';
+    for (const item of list) {
+      const option = document.createElement('option');
+      option.value = item.id;
+      option.textContent = item.label;
+      ui.subtitleLangSel.appendChild(option);
+    }
+    if (list.some((item) => item.id === S.subtitleLang)) ui.subtitleLangSel.value = S.subtitleLang;
+  }
+
+  // ---- 模态框（语言包提示 / 下载 / 下载进度） ----
+
+  /** 当前模态框的 resolve（null = 未打开或由进度对话框接管） */
+  let modalResolve = null;
+  /** 模态框被关闭时的同步通知（下载进度对话框用它感知「用户不想再等」） */
+  let modalCloseHook = null;
+
+  function setLangModalNote(text, kind) {
+    ui.mNote.textContent = text || '';
+    ui.mNote.className = 'ed-modal-note' + (kind === 'ok' ? ' is-ok' : kind === 'err' ? ' is-err' : '');
+  }
+
+  /**
+   * 设置进度条状态。
+   * @param {number|null} ratio 0..1 = 确定进度；null = 不确定进度（往返扫动）
+   */
+  function setBar(ratio) {
+    const determinate = typeof ratio === 'number';
+    ui.mBar.classList.toggle('is-indeterminate', !determinate);
+    ui.mBarFill.style.width = determinate ? Math.round(clamp(ratio, 0, 1) * 100) + '%' : '36%';
+  }
+
+  /** 渲染阶段指示：index 之前为已完成、index 为进行中、之后为未开始 */
+  function renderSteps(index) {
+    ui.mSteps.textContent = '';
+    INSTALL_STEPS.forEach((label, i) => {
+      const li = document.createElement('li');
+      li.className = 'ed-step';
+      li.dataset.state = i < index ? 'done' : i === index ? 'active' : 'todo';
+      li.textContent = label;
+      ui.mSteps.appendChild(li);
+    });
+  }
+
+  /** 清掉「下载进度」装饰，避免残留到下一个对话框 */
+  function resetModalChrome() {
+    ui.mProgress.hidden = true;
+    ui.mSteps.textContent = '';
+    ui.mMeta.textContent = '';
+    setBar(null);
+  }
+
+  /** 关闭模态框并把用户选择交回等待方（幂等） */
+  function resolveLangModal(value) {
+    ui.modal.hidden = true;
+    resetModalChrome();
+    const hook = modalCloseHook;
+    const resolve = modalResolve;
+    modalCloseHook = null;
+    modalResolve = null;
+    if (hook) hook(value);
+    if (resolve) resolve(value);
+  }
+
+  /**
+   * 打开模态框并等待用户选择。
+   * @param {{title: string, desc?: string, note?: string, noteKind?: 'ok'|'err',
+   *          actions: Array<{label: string, value: string, primary?: boolean}>}} opts
+   * @returns {Promise<string>} 被点击项的 value（Esc 等同于 'cancel'）
+   */
+  function openLangModal(opts) {
+    // 正常不会并发打开（调用处均已 await）；真发生则先按「取消」收掉上一个，避免 Promise 悬挂
+    if (!ui.modal.hidden) resolveLangModal('cancel');
+    ui.mTitle.textContent = opts.title || '';
+    ui.mDesc.textContent = opts.desc || '';
+    setLangModalNote(opts.note, opts.noteKind);
+    resetModalChrome();
+    ui.mActions.textContent = '';
+    for (const action of opts.actions || []) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ed-btn ' + (action.primary ? 'ed-btn-primary' : 'ed-btn-ghost');
+      btn.textContent = action.label;
+      btn.addEventListener('click', () => resolveLangModal(action.value));
+      ui.mActions.appendChild(btn);
+    }
+    ui.modal.hidden = false;
+    // 焦点落到主按钮：Enter 可直接确认，Esc 由全局快捷键处理
+    const primary = ui.mActions.querySelector('.ed-btn-primary') || ui.mActions.lastElementChild;
+    if (primary && typeof primary.focus === 'function') primary.focus();
+    return new Promise((resolve) => {
+      modalResolve = resolve;
+    });
+  }
+
+  /**
+   * 打开「正在下载语言包」进度对话框。
+   *
+   * 【为什么没有百分比 / 网速】`SpeechRecognition.install()` 既没有进度事件，也不返回
+   * 已下载字节数与总大小，中间过程对调用方完全不可见（只有最终 resolve 一个布尔值）。
+   * 因此这里**不伪造百分比**，而是把能拿到的真实信号全部摆出来，让用户一眼看出
+   * 「在下载」而不是「卡死了」：
+   *   1. 不确定进度条（往返扫动）—— 立刻表明「正在进行」；
+   *   2. 阶段指示（检查语言包 → 下载语言包 → 校验可用性）；
+   *   3. 持续走动的「已用时」计时；
+   *   4. 每 1.5s 一次 available() 复核的计数与「距上次复核多久」，并显示浏览器报告的状态。
+   *
+   * @param {{title?: string, desc: string, note?: string}} opts
+   * @returns {{canceled: Promise<void>, setStep: Function, setMeta: Function,
+   *            setNote: Function, finish: Function}}
+   */
+  function openDownloadModal(opts) {
+    if (!ui.modal.hidden) resolveLangModal('cancel');
+
+    const canceled = { promise: null, resolve: null };
+    canceled.promise = new Promise((resolve) => {
+      canceled.resolve = resolve;
+    });
+
+    ui.mTitle.textContent = opts.title || '正在下载语音识别语言包';
+    ui.mDesc.textContent = opts.desc || '';
+    ui.mActions.textContent = '';
+    ui.mProgress.hidden = false;
+    renderSteps(1); // 阶段 0（检查）已完成，当前处于阶段 1（下载）
+    setBar(null);
+    ui.mMeta.textContent = '';
+    setLangModalNote(
+      opts.note ||
+        'Chrome 未提供字节级下载进度，因此无法显示百分比或网速；下面的计时与状态检测用于表明下载确实在进行。',
+      ''
+    );
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'ed-btn ed-btn-ghost';
+    cancelBtn.textContent = '取消等待';
+    cancelBtn.addEventListener('click', () => resolveLangModal('cancel'));
+    ui.mActions.appendChild(cancelBtn);
+
+    ui.modal.hidden = false;
+    if (typeof cancelBtn.focus === 'function') cancelBtn.focus();
+
+    // 本对话框用 canceled 交付「用户不想再等」，因此不占用 modalResolve；
+    // 任何关闭方式（Esc / 取消等待）都通过 modalCloseHook 通知下载流程。
+    modalResolve = null;
+    modalCloseHook = () => canceled.resolve();
+
+    return {
+      canceled: canceled.promise,
+      setStep: (index) => renderSteps(index),
+      setMeta: (text) => {
+        ui.mMeta.textContent = text || '';
+      },
+      setNote: (text, kind) => setLangModalNote(text, kind),
+      /** 成功态：进度条走满、阶段全部打勾、主按钮变成「完成」 */
+      finish: (text) => {
+        setBar(1);
+        renderSteps(INSTALL_STEPS.length);
+        setLangModalNote(text, 'ok');
+        ui.mActions.textContent = '';
+        const doneBtn = document.createElement('button');
+        doneBtn.type = 'button';
+        doneBtn.className = 'ed-btn ed-btn-primary';
+        doneBtn.textContent = '完成';
+        doneBtn.addEventListener('click', () => resolveLangModal('ok'));
+        ui.mActions.appendChild(doneBtn);
+        if (typeof doneBtn.focus === 'function') doneBtn.focus();
+      },
+    };
+  }
+
+  /**
+   * 确保指定语言的端上语言包已就绪（勾选、换语言、点保存三个入口共用）。
+   *   available         → 直接就绪
+   *   downloadable/ing  → 弹模态框询问是否下载，同意则安装并以 available() 复核
+   *   unavailable       → 弹模态框告知本机没有该语言的端上模型（无法下载）
+   *   unsupported/error → 弹模态框告知具体原因
+   * @param {string} lang 语言码
+   * @param {number|null} seq 调用方序号；与最新序号不一致时不再弹窗（旧流程已作废）
+   * @returns {Promise<boolean>} 是否可用于本次导出
+   */
+  async function ensureLangReady(lang, seq) {
+    const helper = window.YRSubtitleExport;
+    if (!helper) return false;
+    const stale = () => seq !== null && seq !== undefined && seq !== subtitleSeq;
+
+    setStatus('正在检查语音识别语言包…');
+    let state;
+    try {
+      state = await helper.checkLang(lang);
+    } catch (err) {
+      state = { state: 'error', error: String((err && err.message) || err) };
+    }
+    if (stale()) return false;
+
+    if (state.state === 'available') {
+      // available() 在部分 Chrome 上不可靠：语言包显示已就绪，但端上识别 start()
+      // 实际起不来（Chrome 已知缺陷，见 DESIGN 4.10.7）。这里用「真启动」验证兜底，
+      // 绝不让用户白等一整轮导出后才发现一个 .srt / .txt 都产不出来。
+      setStatus('正在验证端上识别是否可用…');
+      let startCheck;
+      try {
+        startCheck = await helper.verifyStart(lang);
+      } catch (err) {
+        startCheck = { ok: false, reason: String((err && err.message) || err) };
+      }
+      if (stale()) return false;
+      if (startCheck.ok) {
+        setStatus('');
+        return true;
+      }
+      setStatus('');
+      const switchLang = await openLangModal({
+        title: '端上识别无法启动',
+        desc: '「' + langLabel(lang) + '」的语言包虽显示已就绪，但端上识别无法实际启动。',
+        note:
+          startCheck.reason + '。这是 Chrome 的已知缺陷：端上识别目前仅对 English (US) 完全可用。' +
+          '可以把识别语言切换为 English (US) 后重试，或取消勾选只保存视频 / 音频。' +
+          '若怀疑是语言包本身损坏（例如上次下载被中断），可点「重新下载语言包」重新请求安装 —— ' +
+          '注意 Chrome 未提供删除语言包的接口，要彻底移除需在 Chrome 设置中操作：' +
+          (helper.PACK_SETTINGS_URL || '') + '（无障碍功能 → 实时字幕 → 管理语言）。',
+        noteKind: 'err',
+        actions: [
+          { label: '知道了', value: 'close' },
+          { label: '重新下载语言包', value: 'reinstall', primary: true },
+        ],
+      });
+      // 重装成功即等于本入口校验通过，直接放行本次导出，避免用户再勾一次
+      if (switchLang === 'reinstall') {
+        const fixed = await runLangInstall(lang, seq, 'reinstall');
+        if (fixed) return true;
+      }
+      return false;
+    }
+
+    if (state.state === 'unsupported') {
+      setStatus('');
+      await openLangModal({
+        title: '无法生成字幕',
+        desc: helper.probe().reason || '当前浏览器不支持端上语音识别。',
+        note: '字幕依赖 Chrome 的端上（本机离线）语音识别与语言包管理接口。本项目不会改用云端识别，因此不会把音频上传到任何服务。',
+        actions: [{ label: '知道了', value: 'close', primary: true }],
+      });
+      return false;
+    }
+
+    if (state.state === 'unavailable') {
+      setStatus('');
+      await openLangModal({
+        title: '该语言暂不支持本机识别',
+        desc: '本机没有可用于「' + langLabel(lang) + '」的端上识别语言包，无法在本机离线生成字幕。',
+        note: '可以换一个语言后再试；或取消勾选，只保存视频 / 音频。',
+        noteKind: 'err',
+        actions: [{ label: '知道了', value: 'close', primary: true }],
+      });
+      return false;
+    }
+
+    if (state.state === 'error') {
+      setStatus('');
+      await openLangModal({
+        title: '语言包检查失败',
+        desc: '未能确认「' + langLabel(lang) + '」的端上识别语言包状态。',
+        note: state.error || '请稍后重试。',
+        noteKind: 'err',
+        actions: [{ label: '知道了', value: 'close', primary: true }],
+      });
+      return false;
+    }
+
+    // downloadable / downloading：需要下载语言包
+    const choice = await openLangModal({
+      title: '需要下载语音识别语言包',
+      desc:
+        '本机还没有安装「' + langLabel(lang) + '」的端上识别语言包。语言包由 Chrome 提供，' +
+        '下载一次后即可离线使用；识别全程在本机进行，音频不会上传到任何服务。',
+      note:
+        state.state === 'downloading'
+          ? '检测到该语言包正在下载中：点击「下载并安装」会等它完成，不会重复下载。'
+          : '语言包大小与下载耗时由 Chrome 决定。下载期间会显示不确定进度条与已用时（Chrome 不提供字节级进度，无法给出百分比或网速）；也可以随时取消等待，浏览器会继续在后台完成下载。',
+      actions: [
+        { label: '取消', value: 'cancel' },
+        { label: '下载并安装', value: 'install', primary: true },
+      ],
+    });
+    if (stale()) return false;
+    if (choice !== 'install') return false;
+    return runLangInstall(lang, seq);
+  }
+
+  /**
+   * 下载并安装语言包（下载期间给出真实存活信号，失败可重试）；返回语言包是否最终就绪。
+   *
+   * 【为什么是「不确定进度」而不是百分比】`SpeechRecognition.install()` 没有进度事件，
+   * 也拿不到已下载字节数与总大小，唯一的完成通知是最终 resolve 一个布尔值。
+   * 因此这里用 available() 复核 + 计时来证明「仍在下载」，绝不伪造进度。
+   *
+   * @param {string} lang 语言码
+   * @param {number|null} seq 调用方序号
+   * @param {'install'|'reinstall'} [mode] install = 首次安装；reinstall = 重装（会额外做一次
+   *        「真启动」验证，见 YRSubtitleExport.reinstallLang）
+   */
+  async function runLangInstall(lang, seq, mode) {
+    const helper = window.YRSubtitleExport;
+    const reinstalling = mode === 'reinstall';
+    subtitleBusy = true;
+    refreshSubtitleOption();
+    setStatus((reinstalling ? '正在重新下载「' : '正在下载「') + langLabel(lang) + '」语言包…');
+
+    const startedAt = Date.now();
+    /** 下载期间的存活统计：复核次数 / 最近复核时刻 / 浏览器报告的状态 / 状态最后一次变化时刻 */
+    const stats = { checks: 0, lastCheckAt: 0, lastState: '', lastChangeAt: Date.now(), stalled: false };
+    let alive = true;
+
+    const modal = openDownloadModal({
+      title: reinstalling ? '正在重装语音识别语言包' : '正在下载语音识别语言包',
+      desc: reinstalling
+        ? '正在重新向 Chrome 请求「' + langLabel(lang) + '」的端上识别语言包，' +
+          '安装后会再执行一次「真启动」验证（以能否真正启动为准，而不只是 Chrome 报告的「已就绪」）。'
+        : '本机还没有安装「' + langLabel(lang) + '」的端上识别语言包。语言包由 Chrome 提供，' +
+          '下载完成后即可离线使用；识别全程在本机进行，音频不会上传到任何服务。',
+    });
+
+    /** 把「已用时 / 复核次数 / 浏览器状态」三行真实信号写进对话框 */
+    const renderMeta = () => {
+      const elapsed = Math.round((Date.now() - startedAt) / 1000);
+      const parts = ['已用时 ' + fmtClock(elapsed)];
+      if (stats.checks) {
+        const since = Math.round((Date.now() - stats.lastCheckAt) / 1000);
+        parts.push('状态复核 ' + stats.checks + ' 次（最近 ' + since + ' 秒前）');
+      }
+      if (stats.lastState) {
+        parts.push('浏览器报告：' + (INSTALL_STATE_TEXT[stats.lastState] || stats.lastState));
+      }
+      modal.setMeta(parts.join(' · '));
+    };
+
+    // 1s 节拍：计时文案持续走动（这是「没卡死」最直观的证据），并在长时间无状态变化时给出提醒
+    const timer = window.setInterval(() => {
+      if (!alive) return;
+      renderMeta();
+      const stalledMs = Date.now() - stats.lastChangeAt;
+      if (!stats.stalled && stalledMs > INSTALL_STALL_HINT_MS) {
+        stats.stalled = true;
+        modal.setNote(
+          '已超过 ' + Math.round(stalledMs / 1000) + ' 秒没有任何状态变化：可能网络较慢，' +
+            '也可能下载被系统策略挂起。可以继续等待，或取消后重试。',
+          'err'
+        );
+      }
+    }, 1000);
+    renderMeta();
+
+    // 独立于 install() 的复核循环：这是唯一能看到「浏览器此刻在做什么」的渠道，
+    // 同时驱动阶段指示。真正的完成判定仍在 installLang() 内部（安装后复核 available()）。
+    let polling = false;
+    const poller = (async () => {
+      while (alive) {
+        await sleep(INSTALL_POLL_MS);
+        if (!alive || polling) continue;
+        polling = true;
+        try {
+          const current = await helper.checkLang(lang);
+          if (!alive) break;
+          stats.checks += 1;
+          stats.lastCheckAt = Date.now();
+          if (current.state !== stats.lastState) {
+            stats.lastState = current.state;
+            stats.lastChangeAt = Date.now();
+            // 状态有变化 = 下载确实在推进，撤掉可能存在的「停滞」告警
+            if (stats.stalled) {
+              stats.stalled = false;
+              modal.setNote(
+                'Chrome 未提供字节级下载进度，因此无法显示百分比或网速；下面的计时与状态检测用于表明下载确实在进行。',
+                ''
+              );
+            }
+            // 语言包已经可用（例如安装实际已完成）：把阶段推进到「校验可用性」
+            if (current.state === 'available') modal.setStep(2);
+          }
+          renderMeta();
+        } catch (err) {
+          /* 复核失败不影响安装主流程 */
+        } finally {
+          polling = false;
+        }
+      }
+    })();
+
+    const installTask = (async () => {
+      try {
+        return reinstalling ? await helper.reinstallLang(lang) : await helper.installLang(lang);
+      } catch (err) {
+        return { ok: false, error: String((err && err.message) || err) };
+      }
+    })();
+
+    // 用户点「取消等待」时立刻交回界面：下载本身无法中止，浏览器会继续完成，
+    // 因此改为在后台等结果并写回状态栏（不占用模态框，也不阻塞勾选项）。
+    const outcome = await Promise.race([
+      installTask.then((result) => ({ type: 'done', result })),
+      modal.canceled.then(() => ({ type: 'cancel' })),
+    ]);
+
+    alive = false;
+    window.clearInterval(timer);
+    await poller;
+    subtitleBusy = false;
+    if (seq !== null && seq !== undefined && seq !== subtitleSeq) return false;
+    refreshSubtitleOption();
+
+    if (outcome.type === 'cancel') {
+      resolveLangModal('cancel'); // 幂等：用户自己关掉的也已关闭
+      setStatus('');
+      installTask.then((result) => {
+        // 后台下载完成时补一条提示，让用户知道现在可以继续了
+        // （勾选流程被取消 → 提示可重新勾选；保存前校验被取消 → 提示可重新点保存）
+        if (result && result.ok && !S.exporting) {
+          const done = reinstalling ? '语言包已在后台重新下载并验证通过' : '语言包已在后台安装完成';
+          setStatus(
+            S.saveSubtitle ? done + '，可以重新点击「保存并替换原文件」。' : done + '，可重新勾选「生成 TXT / SRT 字幕」。',
+            'ok'
+          );
+        }
+      });
+      return false;
+    }
+
+    const result = outcome.result;
+    if (result && result.ok) {
+      const seconds = Math.round((Date.now() - startedAt) / 1000);
+      modal.finish(
+        reinstalling
+          ? '「' + langLabel(lang) + '」语言包已重新下载，并通过「真启动」验证（用时 ' + fmtClock(seconds) + '）。'
+          : '语言包安装完成（用时 ' + fmtClock(seconds) + '），保存时将同时生成 TXT / SRT 字幕。'
+      );
+      // 停留片刻让用户看到成功态；期间点「完成」可立即收起（resolveLangModal 幂等）
+      await sleep(INSTALL_SUCCESS_HOLD_MS);
+      resolveLangModal('ok');
+      setStatus(
+        reinstalling
+          ? '「' + langLabel(lang) + '」语言包已重新下载并验证通过。'
+          : '语言包已安装完成，保存时将同时生成 TXT / SRT 字幕。',
+        'ok'
+      );
+      return true;
+    }
+
+    resolveLangModal('ok');
+    setStatus('');
+    const retry = await openLangModal({
+      title: reinstalling ? '语言包重装失败' : '语言包安装失败',
+      desc: (reinstalling ? '未能重新下载并验证「' : '未能安装「') + langLabel(lang) + '」的端上识别语言包。',
+      note:
+        (result && result.error) ||
+        '可稍后重试；也可先在 Chrome 设置中确认该语言是否提供端上识别模型。',
+      noteKind: 'err',
+      actions: [
+        { label: '取消', value: 'cancel' },
+        { label: '重试', value: 'retry', primary: true },
+      ],
+    });
+    // 重试由用户点击驱动，不会自动打转
+    if (retry === 'retry') return runLangInstall(lang, seq, mode);
+    return false;
+  }
+
+  /**
+   * 勾选 / 取消「生成 TXT / SRT 字幕」。
+   * 勾选时先乐观勾上（让语言包下载期间界面保持「已选择」），语言包未就绪则回退勾选状态，
+   * 保证「界面显示已勾选」与「偏好已写入」始终一致。
+   */
+  async function onSubtitleToggle() {
+    if (subtitleBusy) return; // 检查 / 安装进行中控件已禁用，这里仅作防御
+    const seq = ++subtitleSeq;
+
+    if (!ui.subtitleChk.checked) {
+      S.saveSubtitle = false;
+      if (window.YRSubtitleExport) window.YRSubtitleExport.writePref(false);
+      refreshSubtitleOption();
+      setStatus('');
+      return;
+    }
+
+    S.saveSubtitle = true;
+    refreshSubtitleOption();
+    const ready = await ensureLangReady(S.subtitleLang, seq);
+    if (seq !== subtitleSeq) return;
+
+    if (ready) {
+      if (window.YRSubtitleExport) window.YRSubtitleExport.writePref(true);
+    } else {
+      S.saveSubtitle = false;
+      if (window.YRSubtitleExport) window.YRSubtitleExport.writePref(false);
+      // 勾选被撤回时必须在状态栏留下原因：否则用户会以为「已勾上」，保存后却既没有
+      // 字幕文件、也没有任何字幕相关提示（失败被静默吞掉，无从排查）。
+      setStatus('未启用字幕：' + langLabel(S.subtitleLang) + ' 语言包未就绪，可重新勾选重试。', 'err');
+    }
+    refreshSubtitleOption();
+  }
+
+  /** 切换识别语言：记住偏好；已勾选时重新走语言包检查，未就绪则撤销勾选 */
+  async function onSubtitleLangChange() {
+    S.subtitleLang = ui.subtitleLangSel.value;
+    if (window.YRSubtitleExport) window.YRSubtitleExport.writeLangPref(S.subtitleLang);
+    if (!S.saveSubtitle || subtitleBusy) return;
+
+    const seq = ++subtitleSeq;
+    const ready = await ensureLangReady(S.subtitleLang, seq);
+    if (seq !== subtitleSeq) return;
+    if (ready) return;
+
+    S.saveSubtitle = false;
+    if (window.YRSubtitleExport) window.YRSubtitleExport.writePref(false);
+    refreshSubtitleOption();
+  }
+
+  /**
+   * 尝试代开 Chrome 设置页（语言包管理）。
+   *
+   * 【为什么要兜底】`chrome://` 页面并不总能由扩展代开（Chrome 可能拒绝这次跳转）。
+   * 因此跳转失败时不做任何「已帮你打开」的声称，只把地址留给用户手动粘贴 ——
+   * 提示文案里始终带完整地址，不依赖这个跳转是否成功。
+   */
+  function openPackSettings(url) {
+    if (!url) return;
+    try {
+      if (chrome && chrome.tabs && chrome.tabs.create) {
+        chrome.tabs.create({ url }, () => {
+          if (chrome.runtime && chrome.runtime.lastError) {
+            setStatus('Chrome 拒绝了自动打开设置页，请手动在地址栏打开：' + url, 'err');
+          }
+        });
+        return;
+      }
+    } catch (err) {
+      /* 落到下面的手动提示 */
+    }
+    setStatus('请在地址栏手动打开：' + url, 'err');
+  }
+
+  /**
+   * 「重装语言包」：重新下载当前语言的端上语言包，并重新做一次「真启动」验证。
+   *
+   * 【为什么不是「删除语言包」】Chrome 没有删除语言包的接口 —— Web Speech API 的端上
+   * 识别能力只有 `available()`（查询）与 `install()`（安装），没有卸载方法，扩展无法移除
+   * 已安装的语言包，只能重新请求安装（见 DESIGN 4.10.7）。要彻底删除，唯一的途径是
+   * Chrome 自己的语言包管理页，因此这里同时给出该页面的入口，绝不做一个删不掉东西的假按钮。
+   */
+  async function onSubtitlePackClick() {
+    if (S.exporting || exportStarting || subtitleBusy) return;
+    const helper = window.YRSubtitleExport;
+    if (!helper) return;
+
+    const settingsUrl = helper.PACK_SETTINGS_URL || '';
+    const choice = await openLangModal({
+      title: '重装语音识别语言包',
+      desc:
+        '将重新向 Chrome 请求「' + langLabel(S.subtitleLang) + '」的端上识别语言包，' +
+        '并重新验证它能否真正启动（以实际能否进入识别为准，而不只是 Chrome 报告的「已就绪」）。',
+      note:
+        'Chrome 未提供删除语言包的接口：SpeechRecognition 只有 available() 与 install()，没有卸载方法，' +
+        '所以本扩展无法直接删除已安装的语言包，这里做的是「重新请求安装」，而不是「先删再装」。' +
+        (settingsUrl
+          ? '若要彻底移除后再重装，请在 Chrome 的「设置 → 无障碍功能 → 实时字幕 → 管理语言」中移除，' +
+            '或手动在地址栏打开：' + settingsUrl + '。'
+          : '若要彻底移除后再重装，请在 Chrome 的「设置 → 无障碍功能 → 实时字幕 → 管理语言」中操作。'),
+      actions: [
+        { label: '取消', value: 'cancel' },
+        { label: '打开 Chrome 设置', value: 'settings' },
+        { label: '重新下载并验证', value: 'reinstall', primary: true },
+      ],
+    });
+
+    if (choice === 'settings') {
+      openPackSettings(settingsUrl);
+      return;
+    }
+    if (choice !== 'reinstall') return;
+    await runLangInstall(S.subtitleLang, ++subtitleSeq, 'reinstall');
+  }
+
   async function runExport() {
+    if (S.exporting || exportStarting) return;
+
     const { start, end } = bar.getRange();
+    // 本次要产出的附加文件（视频之外）在导出开始时一次性确定，中途不再改变，
+    // 避免用户在半途改勾选导致「界面显示」与「实际产物」不一致。
+    const wantAudio = !!ui.audioChk.checked;
+    const wantSubtitle = !!(S.subtitleSupported && ui.subtitleChk.checked);
+
+    // 字幕前置校验：语言包未就绪就**不进入导出**。导出要把选区实时播放一遍，
+    // 代价很高，不能等录完才发现缺语言包；这里复用同一个模态框完成下载 / 说明。
+    if (wantSubtitle) {
+      exportStarting = true;
+      setSaveEnabled(false);
+      let ready = false;
+      try {
+        ready = await ensureLangReady(S.subtitleLang, null);
+      } catch (err) {
+        ready = false;
+      } finally {
+        exportStarting = false;
+      }
+      if (!ready) {
+        setStatus('已取消保存：字幕语言包未就绪。', 'err');
+        refreshSaveState();
+        return;
+      }
+    }
+
     // 记录本次是否为「真裁剪」：未拖动竖线时区间即整段，导出结果就是完整视频
     const trimmed = rangeIsTrimmed();
     // 取用户指定的基础文件名（不含扩展名；视频与音频同名），并把归一化结果回填输入框
@@ -617,11 +1345,10 @@
     ui.playBtn.disabled = true;
     ui.audioChk.disabled = true;
     ui.nameInput.disabled = true;
+    refreshSubtitleOption(); // 勾选项与语言选择随导出状态禁用
     setSaveEnabled(false);
     setStatus('');
     if (!videoEl.paused) videoEl.pause();
-
-    const wantAudio = !!ui.audioChk.checked;
 
     // AudioContext 必须在用户点击手势内同步创建并恢复，规避自动播放策略
     let audioCtx = null;
@@ -643,6 +1370,8 @@
       originalName: S.filename,
       audioContext: audioCtx,
       exportAudio: wantAudio,
+      exportSubtitle: wantSubtitle,
+      subtitleLang: S.subtitleLang,
       onProgress: (ratio) => setExportProgress(ratio),
     });
 
@@ -651,6 +1380,7 @@
     ui.playBtn.disabled = false;
     ui.audioChk.disabled = false;
     ui.nameInput.disabled = false;
+    refreshSubtitleOption();
 
     if (result && result.ok) {
       S.saved = true;
@@ -674,8 +1404,22 @@
       // （无声退化时音频必然也拿不到，只提示一次即可，避免文案重复）
       const audioFailed = !!(audio && !audio.ok);
       if (audioFailed && !result.silent) parts.push('音频未导出（' + audio.error + '）');
+      // 字幕同属附加产物：整体成功但有个别文件写入失败时也要说明（error 字段非空）
+      const subtitle = result.subtitle;
+      const subtitleSoftFail = !!(subtitle && subtitle.ok && subtitle.error);
+      if (subtitle && subtitle.ok) {
+        parts.push(
+          '字幕已保存：' + subtitle.files.join('、') + (subtitleSoftFail ? '（' + subtitle.error + '）' : '')
+        );
+      }
+      const subtitleFailed = !!(subtitle && !subtitle.ok);
+      if (subtitleFailed) parts.push('字幕未生成（' + subtitle.error + '）');
+      // 勾了字幕却连 subtitle 字段都没有：说明本次导出根本没有执行字幕识别步骤
+      // （勾选状态/能力判断在导出开始时被改写）。绝不能让这种情况静默通过。
+      if (wantSubtitle && !subtitle) parts.push('字幕未生成（本次导出未执行字幕识别，请重新勾选后再试）');
       if (result.silent) parts.push('浏览器拦截了带声播放，本次为无声导出');
-      setStatus(parts.join('；'), audioFailed || result.silent ? '' : 'ok');
+      const softFail = audioFailed || subtitleFailed || subtitleSoftFail;
+      setStatus(parts.join('；'), softFail || result.silent ? '' : 'ok');
       ui.closeBtn.textContent = '完成';
       refreshSaveState();
     } else {
@@ -736,6 +1480,9 @@
     });
     ui.closeBtn.addEventListener('click', closeEditor);
     ui.audioChk.addEventListener('change', onAudioToggle);
+    ui.subtitleChk.addEventListener('change', onSubtitleToggle);
+    ui.subtitleLangSel.addEventListener('change', onSubtitleLangChange);
+    ui.subtitlePackBtn.addEventListener('click', onSubtitlePackClick);
     // 键盘快捷键：空格 播放/暂停；←/→ 前后移动播放位置
     window.addEventListener('keydown', onKeyDown);
     // 松开空格也要拦截，避免浏览器再把空格当成“激活聚焦按钮”，导致播放状态被二次翻转
@@ -771,6 +1518,22 @@
       }
     }
     refreshAudioOption();
+
+    // 「生成 TXT / SRT 字幕」：先读语言与勾选偏好，再按运行时探测结果修正文案与可用性
+    if (window.YRSubtitleExport) {
+      try {
+        S.subtitleLang = await window.YRSubtitleExport.readLangPref();
+      } catch (err) {
+        S.subtitleLang = window.YRSubtitleExport.pickDefaultLang();
+      }
+      try {
+        S.saveSubtitle = (await window.YRSubtitleExport.readPref()) === true;
+      } catch (err) {
+        S.saveSubtitle = false;
+      }
+    }
+    buildLangOptions();
+    refreshSubtitleOption();
 
     // 优先读取「保存后暂存」的待裁剪视频
     let pending = null;

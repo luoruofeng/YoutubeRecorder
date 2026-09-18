@@ -14,6 +14,11 @@
  * 两条链路都与主录制同时起停，因此不额外播放一遍、不额外等待
  * （详见 editor/audio-export.js）。
  *
+ * 阶段十四：支持导出字幕（opts.exportSubtitle）。本机（端上）语音识别同样搭
+ * 同一次播放的顺风车：把上面取出的同一条音轨交给 SpeechRecognition 采集，
+ * 播放结束后序列化成 .srt 与 .txt（详见 editor/subtitle-export.js）。
+ * 音频与字幕两条旁路由 composeBypasses 组合，主播放（playAndRecord）恰好只执行一次。
+ *
  * 说明：浏览器没有「按帧无损切割」的容器级能力，裁剪 = 二次编码，
  * 导出耗时接近视频实际时长，属正常现象。
  *
@@ -178,6 +183,70 @@ window.YRExporter = (() => {
   }
 
   /**
+   * 保存识别出的字幕（与视频同名、仅扩展名不同的 .srt 与 .txt）。
+   * 字幕属于「附加产物」：任何失败都只回传原因，绝不影响视频的保存结果。
+   * @param {{ok: true, segments: Array}|{ok: false, error: string}|null} subtitleResult
+   * @param {string} skipReason 未执行识别时的原因说明
+   * @param {string} videoFilename 视频文件名（用于推导字幕文件名）
+   * @returns {Promise<{ok: true, files: string[], error?: string} | {ok: false, error: string}>}
+   *          两个文件部分写入失败时 ok 仍为 true，另用 error 说明哪几个没写成
+   */
+  async function saveSubtitleFile(subtitleResult, skipReason, videoFilename) {
+    const helper = window.YRSubtitleExport;
+    if (!helper) return { ok: false, error: '字幕模块未加载' };
+    if (!subtitleResult) return { ok: false, error: skipReason || '未能识别到语音内容' };
+    if (!subtitleResult.ok) return { ok: false, error: subtitleResult.error || '语音识别失败' };
+
+    const segments = subtitleResult.segments || [];
+    if (!segments.length) return { ok: false, error: '未识别到语音内容' };
+
+    // SRT 不写 BOM（部分播放器 / 解析器对 BOM 敏感）；TXT 写 BOM（兼容 Windows 记事本等
+    // 工具的 UTF-8 识别，避免中文乱码）。二者内容一致，只是编码前缀策略不同。
+    const jobs = [
+      { ext: 'srt', text: helper.toSrt(segments), type: 'application/x-subrip', bom: false },
+      { ext: 'txt', text: helper.toTxt(segments), type: 'text/plain;charset=utf-8', bom: true },
+    ];
+
+    const files = [];
+    const failures = [];
+    for (const job of jobs) {
+      if (!job.text) {
+        failures.push('.' + job.ext);
+        continue;
+      }
+      try {
+        const blob = new Blob([job.bom ? '\ufeff' : '', job.text], { type: job.type });
+        const name = helper.subtitleFileName(videoFilename, job.ext);
+        const saved = await downloadBlobFile(blob, name, 'uniquify');
+        if (saved.ok) files.push(saved.filename);
+        else failures.push('.' + job.ext);
+      } catch (err) {
+        failures.push('.' + job.ext);
+      }
+    }
+
+    if (!files.length) return { ok: false, error: '浏览器未能写入字幕文件' };
+    if (failures.length) return { ok: true, files, error: failures.join('、') + ' 写入失败' };
+    return { ok: true, files };
+  }
+
+  /**
+   * 把多个「与主播放同起同止」的旁路任务组合成一次调用：最内层只执行一次 runTask。
+   * 每条旁路各自起停、各自记录结果，顺序不影响正确性。
+   * @param {Array<(next: () => Promise<void>) => Promise<void>>} bypasses
+   * @param {() => Promise<void>} runTask
+   */
+  async function composeBypasses(bypasses, runTask) {
+    let inner = runTask;
+    for (let i = bypasses.length - 1; i >= 0; i--) {
+      const wrap = bypasses[i];
+      const next = inner;
+      inner = () => wrap(next);
+    }
+    await inner();
+  }
+
+  /**
    * 裁剪导出主函数。
    * opts:
    *   blobUrl   原视频 objectURL
@@ -188,9 +257,14 @@ window.YRExporter = (() => {
    *                且封装为 MP4 时才覆盖，否则另存新名（避免误覆盖同名旧文件）
    *   audioContext 由调用方在用户手势内同步创建（规避自动播放策略）；可省略
    *   exportAudio 是否同时把选区音轨提取为独立音频文件（默认 false）
+   *   exportSubtitle 是否同时生成 TXT / SRT 字幕（默认 false）
+   *   subtitleLang 字幕识别语言（仅 exportSubtitle 为真时使用）
    *   onProgress(ratio) 0..1
-   * resolve: { ok, mime, savedFilename, overwritten, audio, silent } | { ok:false, error }
-   *          audio 仅在 exportAudio 为真时给出：{ok:true,filename,mime} | {ok:false,error}
+   * resolve: { ok, mime, savedFilename, overwritten, audio, subtitle, silent }
+   *        | { ok:false, error }
+   *          audio / subtitle 仅在对应开关为真时给出：
+   *          audio    {ok:true,filename,mime} | {ok:false,error}
+   *          subtitle {ok:true,files:[...],error?} | {ok:false,error}
    *          silent 为真表示浏览器拦截了带声播放，本次为无声导出
    */
   async function exportClip(opts) {
@@ -200,6 +274,8 @@ window.YRExporter = (() => {
     const filename = String(opts.filename || 'video').trim() || 'video';
     const originalName = String(opts.originalName || '');
     const wantAudio = !!opts.exportAudio;
+    const wantSubtitle = !!opts.exportSubtitle;
+    const subtitleLang = String(opts.subtitleLang || '');
     const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : () => {};
 
     const video = document.createElement('video');
@@ -239,6 +315,9 @@ window.YRExporter = (() => {
     /** 勾选「同时保存音频」时的提取结果 / 未提取的原因（见下方 playAndRecord） */
     let audioResult = null;
     let audioSkipReason = '';
+    /** 勾选「生成 TXT / SRT 字幕」时的识别结果 / 未生成的原因（见下方 playAndRecord） */
+    let subtitleResult = null;
+    let subtitleSkipReason = '';
 
     /** 释放本次导出占用的全部媒体资源（轨道 / 音频上下文 / 隐藏 video） */
     const releaseMedia = () => {
@@ -388,29 +467,53 @@ window.YRExporter = (() => {
         await recorderStopped;
       };
 
-      // 音频提取搭同一次播放的顺风车（不额外播放一遍）：复用导出内核已取出的
-      // audioTrack，主通路接 AudioWorklet 采 PCM 交给 Worker 编码 MP3，兜底通路
-      // 挂一个纯音频 MediaRecorder，二者都与主录制同时起停。
-      // recordAudio 是尽力而为的：音频环节出问题只会让 audioResult 为 null，
-      // 播放与主录制仍会正常走完（视频保存不受影响）。
+      // 音频提取与字幕识别都搭同一次播放的顺风车（不额外播放一遍）：二者复用导出
+      // 内核已取出的同一条 audioTrack，各自与主录制同时起停，再由 composeBypasses
+      // 组合起来 —— playAndRecord（起播 + 主录制）恰好且只执行一次。
+      // 两条旁路都是「尽力而为」：任一环节出问题只影响自己的产物，
+      // 播放与主录制仍会正常走完（视频保存结果不受影响）。
       const audioHelper = window.YRAudioExport;
-      if (wantAudio && audioHelper && audioHelper.pickFormat() && audioTrack) {
-        audioResult = await audioHelper.recordAudio(audioTrack, playAndRecord, audioContext);
-        if (!audioResult) audioSkipReason = '音频提取失败（未能编码出音频数据）';
-      } else {
-        if (wantAudio) {
-          if (!audioHelper) audioSkipReason = '音频提取模块未加载';
-          else if (!audioTrack) audioSkipReason = '原视频没有可用音轨';
-          else audioSkipReason = '当前浏览器没有可用的音频编码器';
+      const subtitleHelper = window.YRSubtitleExport;
+      const bypasses = [];
+
+      if (wantAudio) {
+        if (!audioHelper) audioSkipReason = '音频提取模块未加载';
+        else if (!audioTrack) audioSkipReason = '原视频没有可用音轨';
+        else if (!audioHelper.pickFormat()) audioSkipReason = '当前浏览器没有可用的音频编码器';
+        else {
+          bypasses.push((next) =>
+            audioHelper.recordAudio(audioTrack, next, audioContext).then((result) => {
+              audioResult = result;
+              if (!result) audioSkipReason = '音频提取失败（未能编码出音频数据）';
+            })
+          );
         }
-        await playAndRecord();
       }
 
-      // 一旦退化为静音播放，音轨必然是静音：直接丢弃音频产物并说明原因，
-      // 避免交付一个「有文件却没声音」的 MP3。
+      if (wantSubtitle) {
+        if (!subtitleHelper) subtitleSkipReason = '字幕模块未加载';
+        else if (!audioTrack) subtitleSkipReason = '原视频没有可用音轨';
+        else if (!subtitleHelper.probe().ok) subtitleSkipReason = subtitleHelper.probe().reason;
+        else {
+          bypasses.push((next) =>
+            subtitleHelper.captureSpeech(audioTrack, next, subtitleLang).then((result) => {
+              subtitleResult = result;
+            })
+          );
+        }
+      }
+
+      await composeBypasses(bypasses, playAndRecord);
+
+      // 一旦退化为静音播放，音轨必然是静音：直接丢弃音频与字幕产物并说明原因，
+      // 避免交付一个「有文件却没声音」的 MP3，或一份凭静音识别出来的假字幕。
       if (playbackMuted) {
         audioResult = null;
         audioSkipReason = '浏览器自动播放策略拦截了带声播放';
+        if (wantSubtitle) {
+          subtitleResult = null;
+          subtitleSkipReason = '浏览器自动播放策略拦截了带声播放';
+        }
       }
 
       try {
@@ -438,8 +541,9 @@ window.YRExporter = (() => {
       releaseMedia();
       if (!saved.ok) throw new Error('保存失败：浏览器未能写入文件（可能被占用，请重试或手动另存）。');
 
-      // 音频另存一份（与视频同名、不同扩展名）；下载完成、资源释放后再落盘
+      // 音频 / 字幕各另存一份（与视频同名、不同扩展名）；下载完成、资源释放后再落盘
       const audio = wantAudio ? await saveAudioFile(audioResult, audioSkipReason, saveName) : null;
+      const subtitle = wantSubtitle ? await saveSubtitleFile(subtitleResult, subtitleSkipReason, saveName) : null;
 
       return {
         ok: true,
@@ -447,6 +551,7 @@ window.YRExporter = (() => {
         savedFilename: saved.filename,
         overwritten: conflictAction === 'overwrite',
         audio,
+        subtitle,
         silent: playbackMuted,
       };
     } catch (err) {

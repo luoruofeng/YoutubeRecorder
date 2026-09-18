@@ -8,7 +8,8 @@
  * 差别只在于：
  *   1. 注入域名（见 manifest.json 的 content_scripts.matches）；
  *   2. 页面里定位「真实画面」所用的播放器 DOM 选择器；
- *   3. 输出文件名前缀 / 文案里展示的站点名。
+ *   3. 输出文件名前缀 / 文案里展示的站点名；
+ *   4. 站点官网主页地址（供弹窗「进入视频主页面」面板跳转，见 home 字段）。
  *
  * 【设计：注册表（表驱动） + 按站点归位（Strategy 化）】
  * 本模块是站点差异的「唯一事实来源」。每个站点在 SITES 注册表里是一条记录，记录中
@@ -51,11 +52,15 @@
 
   /**
    * 站点注册表（表驱动：id 跨上下文传递，hostSuffixes 识别域名，label / filePrefix 供
-   * 展示与输出文件名，playerSelectors / containerSelectors 供播放器定位）。
+   * 展示与输出文件名，home 供弹窗跳转官网主页，playerSelectors / containerSelectors
+   * 供播放器定位）。
    * playerSelectors 均为「播放器容器或 video 元素」候选，命中顺序即数组顺序；
    * containerSelectors 仅当 playerSelectors + 通用 `video` 兜底全部 miss 时才使用，
    * 命中元素不要求含 <video>（直接以容器矩形作录制区），目前只用于 Dailymotion 与
    * Vimeo（其真实 <video> 被跨域 iframe / shadow DOM 封装时的外壳兜底）。
+   *
+   * home 一律写**官网主页**（而非某个可录制页面形态）：它是给用户的「快速入口」，
+   * 由 homeUrlOf() 统一读出，注册表外不必再维护第二份地址表。
    */
   const SITES = [
     {
@@ -63,6 +68,7 @@
       label: 'YouTube',
       filePrefix: 'YouTube',
       hostSuffixes: ['youtube.com', 'youtube-nocookie.com'],
+      home: 'https://www.youtube.com/',
       // 沿用原 content.js 候选顺序：新布局主视频 → 播放器容器 → 旧版容器兜底
       playerSelectors: [
         'video.html5-main-video',
@@ -85,6 +91,7 @@
       labelZh: '哔哩哔哩（B 站）',
       filePrefix: 'Bilibili',
       hostSuffixes: ['bilibili.com'],
+      home: 'https://www.bilibili.com/',
       // 同时覆盖新版 bpx 播放器（.bpx-player-*）与旧版 bilibili 播放器（.bilibili-player-*），
       // 顺序同原实现：新版视频区/容器 → 旧版 video/容器 → 播放器外壳容器
       playerSelectors: [
@@ -108,6 +115,7 @@
       label: 'Dailymotion',
       filePrefix: 'Dailymotion',
       hostSuffixes: ['dailymotion.com'],
+      home: 'https://www.dailymotion.com/',
       // DM 官网视频播放页（www.dailymotion.com/video/…）的 neon player 会把真实 <video>
       // 直接渲染进主文档（曾见于 #player-wrapper / #player 等容器，video 标签自身有无
       // class 都能命中）。以下按「播放器容器内 video」多路覆盖；若改版后把 <video> 移入
@@ -136,6 +144,7 @@
       label: 'Vimeo',
       filePrefix: 'Vimeo',
       hostSuffixes: ['vimeo.com'],
+      home: 'https://vimeo.com/',
       // Vimeo 官网播放页（vimeo.com/…）把真实 <video> 渲染进主文档，播放器自身的 CSS
       // 命名空间为 .vp-*（.vp-video / .vp-video-wrapper / .vp-player / .vp-player-layout
       // 等，具体类名随播放器版本变化），历史容器还见过 .video-player / .vimeo-player。
@@ -162,6 +171,7 @@
       label: 'Instagram',
       filePrefix: 'Instagram',
       hostSuffixes: ['instagram.com'],
+      home: 'https://www.instagram.com/',
       // 无稳定外壳类名：只用共享语义 / 角色容器；主页 Feed 一次性渲染多条视频时，
       // 「当前在播的那条」交由通用 `video` 兜底按「可见面积最大的已解码 video」命中
       playerSelectors: IG_FB_TT_SEMANTIC.slice(),
@@ -171,6 +181,7 @@
       label: 'Facebook',
       filePrefix: 'Facebook',
       hostSuffixes: ['facebook.com'],
+      home: 'https://www.facebook.com/',
       // 与 Instagram 同型（无稳定 class），先共享语义容器；再补 Facebook 特有承载：
       // Watch / 单视频页主 video 的外层容器带 data-video-id（内部即唯一主 video）
       playerSelectors: IG_FB_TT_SEMANTIC.concat(['[data-video-id] video']),
@@ -180,6 +191,7 @@
       label: 'TikTok',
       filePrefix: 'TikTok',
       hostSuffixes: ['tiktok.com'],
+      home: 'https://www.tiktok.com/',
       // 与 IG / FB 同型（外壳 hash class），先共享语义容器；再补 TikTok 特有承载：
       // 播放器带语义属性 data-e2e="video-player"（历史布局还见过 .video-player 类）
       playerSelectors: IG_FB_TT_SEMANTIC.concat([
@@ -195,6 +207,7 @@
       labelZh: '抖音',
       filePrefix: 'Douyin',
       hostSuffixes: ['douyin.com'],
+      home: 'https://www.douyin.com/',
       // 抖音网页版（www.douyin.com）的短视频播放器基于字节自家的 XGPlayer：真实 <video>
       // 直接渲染进主文档，外层容器沿用 xg-* / xgplayer 命名空间（.xg-video-container 为
       // 官方页面上的视频容器，.xgplayer* 为播放器外壳，具体类名随版本变化）。
@@ -279,6 +292,19 @@
     return list;
   }
 
+  /**
+   * 某站点的官网主页地址（popup「进入视频主页面」面板跳转用）。
+   * 优先取注册表 home 字段；万一新增站点漏填，则按主域名 hostSuffixes[0] 兜底拼出
+   * `https://<主域名>/`（宁可多一次跳转重定向，也不要给出空地址让按钮点了没反应）。
+   */
+  function homeUrlOf(siteOrId) {
+    const site = typeof siteOrId === 'string' ? siteById(siteOrId) : siteOrId;
+    if (!site) return '';
+    if (site.home) return site.home;
+    const host = Array.isArray(site.hostSuffixes) && site.hostSuffixes[0];
+    return host ? 'https://' + host + '/' : '';
+  }
+
   /** 某站点的容器级兜底候选（无则返回空数组） */
   function containerSelectorsOf(siteOrId) {
     const site = typeof siteOrId === 'string' ? siteById(siteOrId) : siteOrId;
@@ -294,6 +320,7 @@
     detectCurrent,
     labelOf,
     siteById,
+    homeUrlOf,
     probeSelectorsOf,
     containerSelectorsOf,
   };

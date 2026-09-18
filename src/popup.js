@@ -40,6 +40,7 @@
     primary: document.getElementById('yr-primary'),
     select: document.getElementById('yr-select'),
     reset: document.getElementById('yr-reset'),
+    sites: document.getElementById('yr-sites'),
     settings: document.getElementById('yr-settings'),
     hkHint: document.getElementById('yr-hk-hint'),
     tip: document.getElementById('yr-tip'),
@@ -189,6 +190,18 @@
 
     els.reset.hidden = !showReset;
 
+    // 「进入视频主页面」入口：录制 / 倒计时 / 处理期间禁用 —— 该面板在新标签页打开站点，
+    // 而新标签页会成为活动标签页，录制期切走标签页会被判定为录制中断（见 background），
+    // 点一下反而把本次录制停掉。若面板恰好开着而录制已开始，同时收起面板。
+    if (els.sites) {
+      const sitesLocked = recording || counting || busy;
+      els.sites.disabled = sitesLocked;
+      els.sites.title = sitesLocked
+        ? '录制进行中，结束后可跳转'
+        : '选择视频网站，在新建标签页中打开其官网主页';
+      if (sitesLocked && window.YRSiteMenu) window.YRSiteMenu.close();
+    }
+
     // 录制中优先展示录制提示与「停止并保存」：即使当前打开的是另一个标签页，
     // 也必须能停止（停止是全局广播，不依赖当前页）
     if (counting) {
@@ -295,6 +308,13 @@
   if (els.settings) {
     els.settings.addEventListener('click', () => {
       if (window.YRSettings) window.YRSettings.open();
+    });
+  }
+
+  // 「进入视频主页面」：打开站点清单面板（把当前站点传进去，面板会标出「当前」）
+  if (els.sites) {
+    els.sites.addEventListener('click', () => {
+      if (window.YRSiteMenu) window.YRSiteMenu.open(siteId);
     });
   }
 

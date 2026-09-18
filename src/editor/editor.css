@@ -293,13 +293,16 @@ body {
   flex: none;
   display: flex;
   align-items: center;
+  /* 底栏控件（文件名 / 音频 / 字幕 / 语言 / 保存）在窄窗口下允许换行，避免被挤出可视区 */
+  flex-wrap: wrap;
   gap: 16px;
+  row-gap: 10px;
   padding: 12px 22px;
   border-top: 1px solid var(--ed-border);
   background: var(--ed-surface);
 }
 .ed-status {
-  flex: 1;
+  flex: 1 1 220px;
   font-size: 13px;
   color: var(--ed-text-sub);
   white-space: nowrap;
@@ -364,7 +367,7 @@ body {
   flex: none;
 }
 .ed-name input[type='text'] {
-  width: 200px;
+  width: 156px;
   height: 32px;
   padding: 0 10px;
   border: 1px solid var(--ed-border);
@@ -413,6 +416,206 @@ body {
 .ed-audio input[type='checkbox']:disabled {
   cursor: not-allowed;
   opacity: 0.5;
+}
+
+/* 「生成 TXT / SRT 字幕」的语言下拉框（紧邻勾选项；导出中禁用） */
+.ed-lang select {
+  height: 30px;
+  max-width: 152px;
+  padding: 0 8px;
+  border: 1px solid var(--ed-border);
+  border-radius: 8px;
+  background: var(--ed-surface);
+  color: var(--ed-text);
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.ed-lang select:focus {
+  outline: none;
+  border-color: var(--ed-primary);
+  box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.18);
+}
+.ed-lang select:disabled {
+  color: var(--ed-text-sub);
+  background: var(--ed-ghost-bg);
+  cursor: not-allowed;
+}
+.ed-lang:has(select:disabled) {
+  color: var(--ed-text-sub);
+  cursor: not-allowed;
+}
+
+/* 「重装语言包」按钮（紧邻语言下拉框；比主按钮矮一号，与下拉框等高对齐） */
+.ed-pack {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+/* ========== 模态框（语言包检查 / 下载提示） ========== */
+/* 注意：卡片用 display:flex 排版，作者样式会覆盖 hidden 默认的 display:none，
+   因此必须显式补回 [hidden] 规则（与画面区三个浮层同款陷阱）。 */
+.ed-modal[hidden] {
+  display: none;
+}
+.ed-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--ed-overlay);
+}
+.ed-modal-card {
+  width: min(460px, 100%);
+  padding: 22px 24px 18px;
+  border: 1px solid var(--ed-border);
+  border-radius: 14px;
+  background: var(--ed-surface);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
+}
+.ed-modal-title {
+  margin: 0 0 10px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.ed-modal-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--ed-text);
+}
+.ed-modal-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ed-text-sub);
+}
+.ed-modal-note.is-ok {
+  color: #188038;
+}
+.ed-modal-note.is-err {
+  color: var(--ed-danger);
+}
+@media (prefers-color-scheme: dark) {
+  .ed-modal-note.is-ok {
+    color: #81c995;
+  }
+}
+.ed-modal-desc:empty,
+.ed-modal-note:empty {
+  display: none;
+}
+.ed-modal-actions {
+  margin-top: 18px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+/* ---- 语言包下载反馈（不足确定进度条 + 阶段指示 + 真实存活信号） ---- */
+.ed-progress-box[hidden] {
+  display: none;
+}
+.ed-progress-box {
+  margin-top: 14px;
+}
+.ed-bar {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--ed-ghost-bg);
+  overflow: hidden;
+}
+.ed-bar > i {
+  display: block;
+  width: 0%;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--ed-primary);
+  transition: width 0.2s linear;
+}
+/* Chrome 不提供字节级进度：用往返扫动表明「仍在进行」，而不是伪装成一个百分比 */
+.ed-bar.is-indeterminate > i {
+  width: 36%;
+  background: linear-gradient(90deg, transparent, var(--ed-primary), transparent);
+  animation: ed-bar-slide 1.15s ease-in-out infinite;
+}
+@keyframes ed-bar-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+.ed-steps {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12px;
+}
+.ed-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ed-text-sub);
+}
+.ed-step::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ed-border);
+}
+.ed-step[data-state='active'] {
+  color: var(--ed-text);
+  font-weight: 600;
+}
+.ed-step[data-state='active']::before {
+  background: var(--ed-primary);
+  box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.2);
+  animation: ed-step-pulse 1.2s ease-in-out infinite;
+}
+.ed-step[data-state='done']::before {
+  content: '✓';
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: none;
+  color: #188038;
+  font-size: 12px;
+  font-weight: 700;
+}
+@keyframes ed-step-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.2);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(26, 115, 232, 0.06);
+  }
+}
+
+.ed-progress-meta {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  color: var(--ed-text);
+}
+.ed-progress-meta:empty {
+  display: none;
 }
 
 /* ========== 时间裁剪条（TrimBar 内部样式） ========== */
