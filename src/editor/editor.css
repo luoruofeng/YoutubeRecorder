@@ -247,21 +247,6 @@ body {
   border-left: 3.5px solid #ffffff;
   border-right: 3.5px solid #ffffff;
 }
-.ed-soundbtn {
-  flex: none;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--ed-border);
-  border-radius: 14px;
-  background: transparent;
-  color: var(--ed-text);
-  font-size: 12px;
-  font-family: inherit;
-  cursor: pointer;
-}
-.ed-soundbtn:hover {
-  background: var(--ed-ghost-hover);
-}
 .ed-time {
   font-size: 14px;
   font-variant-numeric: tabular-nums;
@@ -362,6 +347,72 @@ body {
 .ed-save {
   flex: none;
   min-width: 168px;
+}
+
+/* 保存文件名输入框（位于音频勾选项左侧；默认填入当前文件名，导出中禁用） */
+.ed-name {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  font-size: 13px;
+  color: var(--ed-text-sub);
+  white-space: nowrap;
+}
+.ed-name-label {
+  flex: none;
+}
+.ed-name input[type='text'] {
+  width: 200px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--ed-border);
+  border-radius: 8px;
+  background: var(--ed-surface);
+  color: var(--ed-text);
+  font-size: 13px;
+  font-family: inherit;
+}
+.ed-name input[type='text']:focus {
+  outline: none;
+  border-color: var(--ed-primary);
+  box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.18);
+}
+.ed-name input[type='text']:disabled {
+  color: var(--ed-text-sub);
+  background: var(--ed-ghost-bg);
+  cursor: not-allowed;
+}
+
+/* 「同时保存音频」勾选项（位于保存按钮左侧；导出中禁用） */
+.ed-audio {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 2px;
+  font-size: 13px;
+  color: var(--ed-text);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.ed-audio input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--ed-primary);
+  cursor: pointer;
+}
+.ed-audio:has(input:disabled) {
+  color: var(--ed-text-sub);
+  cursor: not-allowed;
+}
+.ed-audio input[type='checkbox']:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 /* ========== 时间裁剪条（TrimBar 内部样式） ========== */

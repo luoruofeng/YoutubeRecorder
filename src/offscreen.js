@@ -73,7 +73,7 @@
     playerRect: null, // content 上报的播放器 CSS 矩形（12.x）
     viewport: null, // content 上报的视口基准（CSS 尺寸 / DPR / 可视视口偏移）
     dpr: 1,
-    siteId: null, // 录制站点 id（'youtube' / 'bilibili' / 'dailymotion' / 'vimeo' / 'instagram' / 'facebook' / 'tiktok'，由 background 在 REC_START 中带入，用于输出文件名）
+    siteId: null, // 录制站点 id（'youtube' / 'bilibili' / 'dailymotion' / 'vimeo' / 'instagram' / 'facebook' / 'tiktok' / 'douyin'，由 background 在 REC_START 中带入，用于输出文件名）
     cropOffsetX: 0, // 画面微调：水平（CSS 像素，正 = 向右）
     cropOffsetY: 0, // 画面微调：垂直（CSS 像素，正 = 向下）
     mappingLogged: false, // 裁剪映射诊断日志（每次会话只输出一次）
@@ -345,7 +345,7 @@
     }
     if (!stream || !stream.getVideoTracks().length) {
       dlog('tabCapture 返回空流/无视频轨');
-      failModal('无法捕获标签页', '浏览器未返回标签页媒体流。\n请确认：\n· 当前页面为受支持的视频播放页（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok）\n· 未开启「受保护内容」屏蔽\n· 未在使用浏览器自带的标签页共享功能');
+      failModal('无法捕获标签页', '浏览器未返回标签页媒体流。\n请确认：\n· 当前页面为受支持的视频播放页（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok / 抖音）\n· 未开启「受保护内容」屏蔽\n· 未在使用浏览器自带的标签页共享功能');
       return;
     }
     dlog('tabCapture 成功（音频轨：' + (stream.getAudioTracks().length ? '有' : '无') + '）');
@@ -452,7 +452,7 @@
         message =
           '未能定位到可见的播放器画面。\n' +
           '请确认：\n' +
-          '· 当前确为 YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok 的视频播放页（非首页 / 搜索 / 其它页面）\n' +
+          '· 当前确为 YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok / 抖音 的视频播放页（非首页 / 搜索 / 其它页面）\n' +
           '· 播放器完整显示在窗口内（未滚动出屏幕、未最小化窗口、非迷你播放器 / 小窗模式）\n' +
           '· 视频已正常开始播放（非黑屏、非「无法播放」错误页）\n' +
           '· 录制期间标签页保持在前台\n' +
@@ -1029,6 +1029,7 @@
     instagram: 'Instagram',
     facebook: 'Facebook',
     tiktok: 'TikTok',
+    douyin: 'Douyin',
   };
 
   function buildDownloadFilename() {
@@ -1037,7 +1038,7 @@
     // 按实际选中的输出格式决定扩展名：原生 mp4 输出 .mp4，回退则保持 .webm
     const mime = S.outputMime || (S.recorder && S.recorder.mimeType) || '';
     const ext = /video\/mp4/i.test(mime) ? '.mp4' : '.webm';
-    // 文件名前缀随录制站点变化：YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok；未知站点用通用「Video」兜底
+    // 文件名前缀随录制站点变化：YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok / 抖音；未知站点用通用「Video」兜底
     const sitePrefix = SITE_FILE_PREFIX[S.siteId] || 'Video';
     return (
       sitePrefix +

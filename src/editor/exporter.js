@@ -8,6 +8,12 @@
  * 录到选区终点即得到「只含所选区间」的新文件。最后用 chrome.downloads
  * 覆盖保存原文件（MP4 环境），格式回退（WebM）时另存新名。
  *
+ * 阶段十三：支持导出音频（opts.exportAudio）。音频提取搭**同一次播放**的顺风车 ——
+ * 主通路在 Web Audio 图上再挂一个 AudioWorklet 采集节点，由 Worker 里的内置
+ * lamejs 编码成真 MP3；兜底通路复用同一音轨再挂一个纯音频 MediaRecorder。
+ * 两条链路都与主录制同时起停，因此不额外播放一遍、不额外等待
+ * （详见 editor/audio-export.js）。
+ *
  * 说明：浏览器没有「按帧无损切割」的容器级能力，裁剪 = 二次编码，
  * 导出耗时接近视频实际时长，属正常现象。
  *
@@ -150,24 +156,58 @@ window.YRExporter = (() => {
   }
 
   /**
+   * 保存提取出的音频文件（与视频同名、仅扩展名不同）。
+   * 音频属于「附加产物」：任何失败都只回传原因，绝不影响视频的保存结果。
+   * @param {{blob: Blob, mime: string, ext: string} | null} audioResult
+   * @param {string} skipReason 未执行录制时的原因说明
+   * @param {string} videoFilename 视频文件名（用于推导音频文件名）
+   * @returns {Promise<{ok: true, filename: string, mime: string} | {ok: false, error: string}>}
+   */
+  async function saveAudioFile(audioResult, skipReason, videoFilename) {
+    if (!audioResult || !audioResult.blob || !audioResult.blob.size) {
+      return { ok: false, error: skipReason || '未能提取到音频数据' };
+    }
+    try {
+      const name = window.YRAudioExport.audioFileName(videoFilename, audioResult.ext);
+      const saved = await downloadBlobFile(audioResult.blob, name, 'uniquify');
+      if (!saved.ok) return { ok: false, error: '浏览器未能写入音频文件' };
+      return { ok: true, filename: saved.filename, mime: audioResult.mime };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+  }
+
+  /**
    * 裁剪导出主函数。
    * opts:
    *   blobUrl   原视频 objectURL
    *   start/end 保留区间（秒）
-   *   filename  原始文件名（保存成功后覆盖它；格式不一致时另存新名）
+   *   filename  基础文件名（不含扩展名，来自编辑器底部输入框）；
+   *             扩展名由本内核按实际封装格式补全（MP4 / WebM）
+   *   originalName 原视频文件名（含扩展名）；仅当补全后的保存名与它完全一致
+   *                且封装为 MP4 时才覆盖，否则另存新名（避免误覆盖同名旧文件）
    *   audioContext 由调用方在用户手势内同步创建（规避自动播放策略）；可省略
+   *   exportAudio 是否同时把选区音轨提取为独立音频文件（默认 false）
    *   onProgress(ratio) 0..1
-   * resolve: { ok, mime, savedFilename, overwritten } | { ok:false, error }
+   * resolve: { ok, mime, savedFilename, overwritten, audio, silent } | { ok:false, error }
+   *          audio 仅在 exportAudio 为真时给出：{ok:true,filename,mime} | {ok:false,error}
+   *          silent 为真表示浏览器拦截了带声播放，本次为无声导出
    */
   async function exportClip(opts) {
     const blobUrl = opts.blobUrl;
     const startRaw = Number(opts.start) || 0;
     const endRaw = Number(opts.end) || 0;
-    const filename = String(opts.filename || 'video');
+    const filename = String(opts.filename || 'video').trim() || 'video';
+    const originalName = String(opts.originalName || '');
+    const wantAudio = !!opts.exportAudio;
     const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : () => {};
 
     const video = document.createElement('video');
-    video.muted = true; // 预览与捕获都静音；MediaElementSourceNode 仍能取到音频
+    // 关键：这里**不能**静音。媒体元素的 muted（以及 volume）会作用到
+    // MediaElementAudioSourceNode 的输出上，一旦静音，取出的音轨就是全静音，
+    // 成片 MP4 与同时保存的 MP3 都会没有声音。
+    // 而 createMediaElementSource 之后，元素的声音已不再送往扬声器（只走
+    // Web Audio 图），因此不静音也不会外放，无需再做额外处理。
     video.playsInline = true;
     video.preload = 'auto';
     video.src = blobUrl;
@@ -194,6 +234,11 @@ window.YRExporter = (() => {
     let videoTrack = null;
     let audioContext = null;
     let raf = 0;
+    /** 是否因自动播放策略被迫退化为静音播放（此时导出结果无声，需如实告知） */
+    let playbackMuted = false;
+    /** 勾选「同时保存音频」时的提取结果 / 未提取的原因（见下方 playAndRecord） */
+    let audioResult = null;
+    let audioSkipReason = '';
 
     /** 释放本次导出占用的全部媒体资源（轨道 / 音频上下文 / 隐藏 video） */
     const releaseMedia = () => {
@@ -289,7 +334,6 @@ window.YRExporter = (() => {
       const recorderStopped = new Promise((resolve) => {
         recorder.onstop = () => resolve();
       });
-      recorder.start(1000); // 每秒落片，与离屏录制策略一致
 
       const total = Math.max(0.001, end - start);
       let finished = false;
@@ -328,10 +372,47 @@ window.YRExporter = (() => {
         raf = requestAnimationFrame(drawTick);
       };
 
-      await video.play(); // 用户手势或本地文件自动播放（muted）均可
-      raf = requestAnimationFrame(drawTick);
+      /** 一次播放同时完成两件事：录画面（主录制）+（可选）把原声录成独立音频文件 */
+      const playAndRecord = async () => {
+        recorder.start(1000); // 每秒落片，与离屏录制策略一致
+        try {
+          await video.play(); // 由用户点击「保存」触发，带声播放通常已被允许
+        } catch (err) {
+          // 极端情况下自动播放策略仍拦截带声播放：退化为静音播放，
+          // 保证画面导出成功（代价是本次无声，由调用方如实提示）。
+          playbackMuted = true;
+          video.muted = true;
+          await video.play();
+        }
+        raf = requestAnimationFrame(drawTick);
+        await recorderStopped;
+      };
 
-      await recorderStopped;
+      // 音频提取搭同一次播放的顺风车（不额外播放一遍）：复用导出内核已取出的
+      // audioTrack，主通路接 AudioWorklet 采 PCM 交给 Worker 编码 MP3，兜底通路
+      // 挂一个纯音频 MediaRecorder，二者都与主录制同时起停。
+      // recordAudio 是尽力而为的：音频环节出问题只会让 audioResult 为 null，
+      // 播放与主录制仍会正常走完（视频保存不受影响）。
+      const audioHelper = window.YRAudioExport;
+      if (wantAudio && audioHelper && audioHelper.pickFormat() && audioTrack) {
+        audioResult = await audioHelper.recordAudio(audioTrack, playAndRecord, audioContext);
+        if (!audioResult) audioSkipReason = '音频提取失败（未能编码出音频数据）';
+      } else {
+        if (wantAudio) {
+          if (!audioHelper) audioSkipReason = '音频提取模块未加载';
+          else if (!audioTrack) audioSkipReason = '原视频没有可用音轨';
+          else audioSkipReason = '当前浏览器没有可用的音频编码器';
+        }
+        await playAndRecord();
+      }
+
+      // 一旦退化为静音播放，音轨必然是静音：直接丢弃音频产物并说明原因，
+      // 避免交付一个「有文件却没声音」的 MP3。
+      if (playbackMuted) {
+        audioResult = null;
+        audioSkipReason = '浏览器自动播放策略拦截了带声播放';
+      }
+
       try {
         if (raf) cancelAnimationFrame(raf);
       } catch (err) {
@@ -341,28 +422,33 @@ window.YRExporter = (() => {
       const blob = new Blob(chunks, { type: mime });
       if (!blob || !blob.size) throw new Error('裁剪结果为空，导出失败。');
 
-      // 决定保存文件名：同为 MP4 时覆盖原文件；格式回退为 webm 时另存新名，避免伪扩展名
+      // 保存名 = 基础名 + 实际封装扩展名；仅当与原名完全一致且为 MP4 时覆盖原文件，
+      // 否则另存新名（既避免格式回退产生伪扩展名，也避免误覆盖同名旧文件）。
       const isMp4 = /video\/mp4/i.test(mime);
-      const extOf = (name) => {
-        const m = /\.([A-Za-z0-9]+)$/.exec(name);
-        return m ? m[1].toLowerCase() : '';
-      };
-      const base = filename.replace(/\.[A-Za-z0-9]+$/, '') || 'video';
-      let saveName;
-      let conflictAction;
-      if (isMp4 && extOf(filename) === 'mp4') {
-        saveName = filename;
-        conflictAction = 'overwrite';
-      } else {
-        saveName = base + (isMp4 ? '.mp4' : '.webm');
-        conflictAction = 'uniquify';
-      }
+      const ext = isMp4 ? 'mp4' : 'webm';
+      // 防御性剥离：调用方若误把扩展名带进来，也不至于出现 a.mp4.mp4
+      const stem =
+        filename
+          .replace(/\.(mp4|webm|mov|mkv|m4v|avi|mp3|m4a|wav|ogg|weba|aac|flac)$/i, '')
+          .trim() || 'video';
+      const saveName = stem + '.' + ext;
+      const conflictAction = isMp4 && originalName && saveName === originalName ? 'overwrite' : 'uniquify';
 
       const saved = await downloadBlobFile(blob, saveName, conflictAction);
       releaseMedia();
       if (!saved.ok) throw new Error('保存失败：浏览器未能写入文件（可能被占用，请重试或手动另存）。');
 
-      return { ok: true, mime, savedFilename: saved.filename, overwritten: conflictAction === 'overwrite' };
+      // 音频另存一份（与视频同名、不同扩展名）；下载完成、资源释放后再落盘
+      const audio = wantAudio ? await saveAudioFile(audioResult, audioSkipReason, saveName) : null;
+
+      return {
+        ok: true,
+        mime,
+        savedFilename: saved.filename,
+        overwritten: conflictAction === 'overwrite',
+        audio,
+        silent: playbackMuted,
+      };
     } catch (err) {
       try {
         if (raf) cancelAnimationFrame(raf);

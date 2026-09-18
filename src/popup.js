@@ -55,7 +55,7 @@
   let tabId = null;
   /** content script 是否就绪（能 ping 通 = 已注入且确为受支持的视频页） */
   let tabReady = false;
-  /** 当前站点 id（'youtube' / 'bilibili' / 'dailymotion' / 'vimeo' / 'instagram' / 'facebook' / 'tiktok'，由页面 content 的 YR_PING 回执上报） */
+  /** 当前站点 id（'youtube' / 'bilibili' / 'dailymotion' / 'vimeo' / 'instagram' / 'facebook' / 'tiktok' / 'douyin'，由页面 content 的 YR_PING 回执上报） */
   let siteId = '';
   /** background 侧状态 */
   let state = {
@@ -334,7 +334,7 @@
     tabId = tab.id;
     const ping = await sendToTab(tabId, { type: 'YR_PING' }, 1200);
     tabReady = !!(ping && ping.ok);
-    if (ping && ping.site) siteId = ping.site; // content 回执带上当前站点（youtube / bilibili / dailymotion / vimeo / instagram / facebook / tiktok）
+    if (ping && ping.site) siteId = ping.site; // content 回执带上当前站点（youtube / bilibili / dailymotion / vimeo / instagram / facebook / tiktok / douyin）
   }
 
   // ===================== 用户操作 =====================

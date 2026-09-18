@@ -317,7 +317,7 @@
       make(
         'p',
         'yr-set-tip',
-        '在 YouTube / Bilibili（B 站）/ Dailymotion / Vimeo / Instagram / Facebook / TikTok 视频播放页按下该键：空闲时开始录制，录制中停止并保存到下载目录。快捷键仅在上述视频页面获得焦点时生效，在搜索框 / 评论框等输入区域不会触发。'
+        '在 YouTube / Bilibili（B 站）/ Dailymotion / Vimeo / Instagram / Facebook / TikTok / 抖音 视频播放页按下该键：空闲时开始录制，录制中停止并保存到下载目录。快捷键仅在上述视频页面获得焦点时生效，在搜索框 / 评论框等输入区域不会触发。'
       )
     );
 

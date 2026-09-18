@@ -27,13 +27,17 @@
     exportMeta: $('export-meta'),
     playBtn: $('btn-play'),
     icoPlay: $('ico-play'),
-    muteBtn: $('btn-mute'),
     curTime: $('cur-time'),
     totalTime: $('total-time'),
     rangeLabel: $('range-label'),
     clipDur: $('clip-dur'),
     status: $('status'),
     saveBtn: $('btn-save'),
+    nameOpt: $('name-opt'),
+    nameInput: $('opt-name'),
+    audioOpt: $('audio-opt'),
+    audioChk: $('opt-audio'),
+    audioLabel: $('audio-label'),
     closeBtn: $('btn-close'),
     pickBtn: $('btn-pick'),
     picker: $('file-picker'),
@@ -43,14 +47,14 @@
   /** 编辑会话状态 */
   const S = {
     blob: null, // 当前编辑的视频数据
-    filename: '',
+    filename: '', // 当前视频的原始文件名（也是默认的保存文件名）
     objectUrl: '',
     duration: 0,
     loaded: false,
     filmReady: false,
     exporting: false,
     saved: false,
-    muted: true, // 预览默认静音（拖动把手 / 试听时不打扰）
+    saveAudio: true, // 「同时保存音频」勾选状态（默认勾选，偏好持久化在 storage.sync）
     videoReady: false,
     watchTimer: 0,
     loadSeq: 0,
@@ -132,6 +136,29 @@
     ui.loading.hidden = true;
   }
 
+  /** 常见媒体扩展名：输入框只保留基础名，扩展名由导出内核按封装格式补全 */
+  const MEDIA_EXT_RE = /\.(mp4|webm|mov|mkv|m4v|avi|mp3|m4a|wav|ogg|weba|aac|flac)$/i;
+
+  /**
+   * 归一化用户输入的基础文件名：去空白、剔除下载器不接受的路径与非法字符，
+   * 并剥掉可能被带入的媒体扩展名（保存时由导出内核按实际封装格式补全）。
+   * 输入为空（或只剩 . / ..）时回退到默认名。
+   */
+  function normalizeSaveName(raw, fallback) {
+    let name = String(raw == null ? '' : raw).trim();
+    name = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_');
+    name = name.replace(MEDIA_EXT_RE, '').replace(/[. ]+$/, '');
+    if (!name) name = String(fallback || '').replace(MEDIA_EXT_RE, '').trim() || 'video';
+    return name;
+  }
+
+  /** 把输入框重置为当前视频的默认文件名（不含扩展名，每次载入新视频时调用） */
+  function resetNameInput(filename) {
+    const name = normalizeSaveName(filename, 'video');
+    ui.nameInput.value = name;
+    ui.nameOpt.title = '保存时使用的文件名（不含扩展名；视频与音频同名）：' + name;
+  }
+
   /** 是否对原片做了实际裁剪（选区不等于整段） */
   function rangeIsTrimmed() {
     if (!bar || !S.duration) return false;
@@ -153,18 +180,38 @@
   function onBarRangeChange(range) {
     syncRangeUI(range);
     refreshSaveState();
-    if (!range || !range.committing) return; // 拖拽过程中不打扰
+    if (!range) return;
+    if (!range.committing) return; // 拖动过程的实时预览由 onSeek 处理，这里只刷新区间文字
     if (rangeIsTrimmed()) {
       setStatus(S.saved ? '已调整裁剪区间，保存将再次替换原文件。' : '');
-      onBarSeek(range.start, true); // 定格到选区首帧，便于确认要保留的画面
     } else {
       setStatus('');
-      onBarSeek(0, true);
     }
+    // 定格到刚拖动的那根黄线位置（白线保持贴合，避免松手后回跳）
+    onBarSeek(range.source === 'end' ? range.end : range.start, true);
+  }
+
+  /** 拖动黄线时的实时预览节流：每帧至多 seek 一次，既跟手又避免高频 seek 卡顿 */
+  let previewRaf = 0;
+  let previewTime = 0;
+
+  function previewSeek(time) {
+    const t = Number(time);
+    previewTime = isFinite(t) ? t : 0;
+    if (previewRaf) return;
+    previewRaf = window.requestAnimationFrame(() => {
+      previewRaf = 0;
+      onBarSeek(previewTime, false);
+    });
   }
 
   function onBarSeek(time, committing) {
     if (!S.videoReady || S.exporting) return;
+    // 精确提交时丢弃仍在排队的预览帧，避免用旧位置覆盖最终定位
+    if (committing && previewRaf) {
+      window.cancelAnimationFrame(previewRaf);
+      previewRaf = 0;
+    }
     const v = videoEl;
     if (!v.paused) v.pause(); // 拖动画帧预览时先暂停
 
@@ -185,7 +232,8 @@
     bar = window.YRTrimBar.create(ui.trimBarHolder, {
       minSpan: 0.1,
       onRangeChange: (r) => onBarRangeChange(r),
-      onSeek: (t, committing) => onBarSeek(t, committing),
+      // 拖动把手 / 播放头时用节流实时预览，松手提交时立即精确 seek
+      onSeek: (t, committing) => (committing ? onBarSeek(t, true) : previewSeek(t)),
     });
     if (S.duration > 0) bar.setDuration(S.duration);
   }
@@ -197,9 +245,13 @@
     ui.clipDur.textContent = fmtTime(Math.max(0, r.end - r.start)) + ' / ' + fmtTime(S.duration);
   }
 
-  /** 按当前选区与加载状态刷新「保存」按钮可用性（setSaveEnabled 已提升声明） */
+  /**
+   * 按加载状态刷新「保存」按钮可用性（setSaveEnabled 已提升声明）。
+   * 注意：不要求选区被裁剪过 —— 未改动黄色竖线时保存的是完整视频，
+   * 改动后才保存裁剪后的区间，两种情况下保存都应可用。
+   */
   function refreshSaveState() {
-    setSaveEnabled(rangeIsTrimmed() && S.loaded && S.filmReady && !S.exporting);
+    setSaveEnabled(S.loaded && S.filmReady && !S.exporting);
   }
 
   // ===================== 播放控制 =====================
@@ -240,10 +292,14 @@
     ui.curTime.textContent = fmtTime(target);
   }
 
-  function onKeyDown(ev) {
-    const node = ev.target;
+  /** 焦点是否位于可输入控件内（输入场景不拦截快捷键、也不阻止默认行为） */
+  function isTypingTarget(node) {
     const tag = node && (node.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (node && node.isContentEditable)) {
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || !!(node && node.isContentEditable);
+  }
+
+  function onKeyDown(ev) {
+    if (isTypingTarget(ev.target)) {
       return; // 输入场景不拦截
     }
     if (ev.code === 'Space') {
@@ -265,12 +321,6 @@
   function stepForKey(ev) {
     if (ev.repeat) return 0.25;
     return ev.shiftKey ? 5 : 1;
-  }
-
-  function toggleMute() {
-    S.muted = !S.muted;
-    videoEl.muted = S.muted;
-    ui.muteBtn.textContent = '声音：' + (S.muted ? '关' : '开');
   }
 
   // ===================== 缩略胶片 =====================
@@ -426,6 +476,7 @@
 
     ui.fileName.textContent = S.filename || '—';
     ui.fileName.title = S.filename || '';
+    resetNameInput(S.filename); // 文件名输入框默认填入本次要保存的文件名
     ui.empty.hidden = true;
     setLoading('正在准备视频…');
     setStatus('');
@@ -443,7 +494,7 @@
     } catch (err) {
       /* ignore */
     }
-    videoEl.muted = S.muted;
+    videoEl.muted = false; // 预览默认有声（页面已不再提供静音开关）
 
     try {
       const ready = waitForVideoMetadata(loadSeq, 15000);
@@ -515,15 +566,62 @@
     ui.saveBtn.disabled = !enabled;
   }
 
+  // ===================== 「同时保存音频」勾选项 =====================
+
+  /**
+   * 按运行时探测结果刷新勾选项文案与可用性。
+   * 默认走内置 MP3 编码器（vendor/lamejs.min.js）；该通路不可用时由
+   * YRAudioExport 的 MediaRecorder 候选链兜底，因此文案必须显示**真实扩展名**，
+   * 不做无法兑现的承诺。
+   */
+  function refreshAudioOption() {
+    const helper = window.YRAudioExport;
+    const target = helper ? helper.pickFormat() : null;
+
+    if (!target) {
+      ui.audioChk.checked = false;
+      ui.audioChk.disabled = true;
+      ui.audioLabel.textContent = '同时保存音频（不支持）';
+      ui.audioOpt.title = '未检测到可用的音频编码器，本次只保存视频。';
+      return;
+    }
+
+    ui.audioChk.checked = !!S.saveAudio;
+    ui.audioChk.disabled = !!S.exporting;
+    ui.audioLabel.textContent = '同时保存音频（.' + target.ext + '）';
+    ui.audioOpt.title =
+      '保存视频的同时，把所选区间的原声单独提取为一个 ' +
+      target.ext.toUpperCase() +
+      ' 音频文件（' +
+      target.label +
+      '，与视频同名、另存不覆盖）。' +
+      (target.ext === 'mp3' ? '' : '当前环境未能启用内置 MP3 编码器，这里输出的是同源可用格式。');
+  }
+
+  /** 勾选状态变化：记住偏好，下次打开编辑窗口沿用 */
+  function onAudioToggle() {
+    S.saveAudio = !!ui.audioChk.checked;
+    if (window.YRAudioExport) window.YRAudioExport.writePref(S.saveAudio);
+  }
+
   async function runExport() {
     const { start, end } = bar.getRange();
+    // 记录本次是否为「真裁剪」：未拖动竖线时区间即整段，导出结果就是完整视频
+    const trimmed = rangeIsTrimmed();
+    // 取用户指定的基础文件名（不含扩展名；视频与音频同名），并把归一化结果回填输入框
+    const targetName = normalizeSaveName(ui.nameInput.value, S.filename);
+    ui.nameInput.value = targetName;
     S.exporting = true;
     ui.exportBox.hidden = false;
     setExportProgress(0);
     ui.playBtn.disabled = true;
+    ui.audioChk.disabled = true;
+    ui.nameInput.disabled = true;
     setSaveEnabled(false);
     setStatus('');
     if (!videoEl.paused) videoEl.pause();
+
+    const wantAudio = !!ui.audioChk.checked;
 
     // AudioContext 必须在用户点击手势内同步创建并恢复，规避自动播放策略
     let audioCtx = null;
@@ -541,22 +639,47 @@
       blobUrl: S.objectUrl,
       start,
       end,
-      filename: S.filename,
+      filename: targetName,
+      originalName: S.filename,
       audioContext: audioCtx,
+      exportAudio: wantAudio,
       onProgress: (ratio) => setExportProgress(ratio),
     });
 
     S.exporting = false;
     ui.exportBox.hidden = true;
     ui.playBtn.disabled = false;
+    ui.audioChk.disabled = false;
+    ui.nameInput.disabled = false;
 
     if (result && result.ok) {
       S.saved = true;
-      setStatus('已保存并替换原文件：' + (result.savedFilename || S.filename), 'ok');
+      // 保存成功后，本次的实际文件名成为后续保存的基准（再次保存即覆盖它）
+      const savedName = result.savedFilename || targetName;
+      if (savedName !== S.filename) {
+        S.filename = savedName;
+        ui.fileName.textContent = savedName;
+        ui.fileName.title = savedName;
+      }
+      ui.nameInput.value = normalizeSaveName(savedName, S.filename);
+      const savedLabel = result.overwritten
+        ? '已保存并替换原文件：'
+        : trimmed
+          ? '已裁剪并保存：'
+          : '已保存完整视频：';
+      const parts = [savedLabel + savedName];
+      const audio = result.audio;
+      if (audio && audio.ok) parts.push('音频已保存：' + audio.filename);
+      // 视频成功但音频失败 / 无声退化：如实说明原因，不把整体判为失败
+      // （无声退化时音频必然也拿不到，只提示一次即可，避免文案重复）
+      const audioFailed = !!(audio && !audio.ok);
+      if (audioFailed && !result.silent) parts.push('音频未导出（' + audio.error + '）');
+      if (result.silent) parts.push('浏览器拦截了带声播放，本次为无声导出');
+      setStatus(parts.join('；'), audioFailed || result.silent ? '' : 'ok');
       ui.closeBtn.textContent = '完成';
       refreshSaveState();
     } else {
-      setStatus('裁剪失败：' + ((result && result.error) || '未知错误'), 'err');
+      setStatus((trimmed ? '裁剪失败：' : '保存失败：') + ((result && result.error) || '未知错误'), 'err');
       refreshSaveState();
     }
   }
@@ -605,18 +728,19 @@
 
   function wireEvents() {
     ui.playBtn.addEventListener('click', togglePlay);
-    ui.muteBtn.addEventListener('click', toggleMute);
     videoEl.addEventListener('click', togglePlay);
     ui.saveBtn.addEventListener('click', () => {
       if (S.exporting || !S.loaded || !S.filmReady) return;
-      if (rangeIsTrimmed()) runExport();
+      // 无论是否拖动过黄色竖线都要保存：改动过则保存裁剪区间，未改动则保存完整视频
+      runExport();
     });
     ui.closeBtn.addEventListener('click', closeEditor);
+    ui.audioChk.addEventListener('change', onAudioToggle);
     // 键盘快捷键：空格 播放/暂停；←/→ 前后移动播放位置
     window.addEventListener('keydown', onKeyDown);
     // 松开空格也要拦截，避免浏览器再把空格当成“激活聚焦按钮”，导致播放状态被二次翻转
     window.addEventListener('keyup', (ev) => {
-      if (ev.code === 'Space') ev.preventDefault();
+      if (ev.code === 'Space' && !isTypingTarget(ev.target)) ev.preventDefault();
     });
     window.addEventListener('beforeunload', (ev) => {
       if (!S.exporting) return;
@@ -636,8 +760,17 @@
   async function boot() {
     registerVideoEvents();
     wireEvents();
-    ui.muteBtn.textContent = '声音：关';
     ui.closeBtn.textContent = '取消';
+
+    // 「同时保存音频」：读上次选择（默认勾选），再按运行时探测结果修正文案
+    if (window.YRAudioExport) {
+      try {
+        S.saveAudio = (await window.YRAudioExport.readPref()) !== false;
+      } catch (err) {
+        S.saveAudio = true;
+      }
+    }
+    refreshAudioOption();
 
     // 优先读取「保存后暂存」的待裁剪视频
     let pending = null;

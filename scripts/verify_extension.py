@@ -7,9 +7,10 @@ YouTube Recorder 扩展静态自检（任务 20 的自动化部分）。
 
 检查项：
   1. manifest.json 为合法 MV3，必需文件全部存在（含图标 / popup / offscreen / content）。
-  2. content_scripts 仅匹配支持的站点域名（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok）。
+  2. content_scripts 仅匹配支持的站点域名（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok / Douyin）。
   3. 权限最小集：tabCapture + downloads + activeTab + offscreen。
-  4. 零第三方依赖：HTML 不引用 http(s) 外部资源；无 npm 工程文件。
+  4. 零第三方依赖：HTML 不引用 http(s) 外部资源；无 npm 工程文件；唯一的第三方代码是
+    本地内置的纯 JS MP3 编码器 `vendor/lamejs.min.js`（浏览器原生无 MP3 编码能力）。
   5. 全部 JS 通过 node --check 语法校验。
   6. 架构边界：content script 中不得出现 tabCapture/downloads/offscreen API
      （它们只允许出现在 background / offscreen）；capture 调用必须位于 offscreen。
@@ -58,12 +59,25 @@ required += list(manifest.get("icons", {}).values())
 required += ["offscreen.html", "offscreen.js", "popup.js", "background.js"]
 for rel in sorted(set(required)):
     check(os.path.isfile(os.path.join(SRC, rel)), "文件存在: " + rel)
+editor_required = [
+    "editor.html",
+    "editor/editor.js",
+    "editor/exporter.js",
+    "editor/trim-bar.js",
+    "editor/audio-export.js",
+    "editor/pcm-worklet.js",
+    "editor/mp3-worker.js",
+    "vendor/lamejs.min.js",
+    "shared/pending-video.js",
+]
+for rel in editor_required:
+    check(os.path.isfile(os.path.join(SRC, rel)), "编辑窗口文件存在: " + rel)
 check(
     manifest.get("name") and manifest.get("version") and manifest.get("description"),
     "声明 name/version/description",
 )
 
-print("== 2. content_scripts 限定支持站点（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok） ==")
+print("== 2. content_scripts 限定支持站点（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok / Douyin） ==")
 check(bool(cs), "存在 content_scripts 配置")
 if cs:
     matches = cs.get("matches", [])
@@ -78,10 +92,11 @@ if cs:
                 or "instagram.com" in m
                 or "facebook.com" in m
                 or "tiktok.com" in m
+                or "douyin.com" in m
             )
             for m in matches
         ),
-        "matches 仅限 youtube.com / bilibili.com / dailymotion.com / vimeo.com / instagram.com / facebook.com / tiktok.com",
+        "matches 仅限 youtube.com / bilibili.com / dailymotion.com / vimeo.com / instagram.com / facebook.com / tiktok.com / douyin.com",
         str(matches),
     )
     js = cs.get("js", [])
@@ -119,7 +134,7 @@ if extra:
 
 print("== 4. 零第三方依赖 ==")
 check(not os.path.exists(os.path.join(ROOT, "package.json")), "无 package.json / npm")
-for html in ("popup.html", "offscreen.html"):
+for html in ("popup.html", "offscreen.html", "editor.html"):
     p = os.path.join(SRC, html)
     if os.path.isfile(p):
         text = open(p, encoding="utf-8").read()
@@ -127,6 +142,10 @@ for html in ("popup.html", "offscreen.html"):
             not re.search(r'(src|href)\s*=\s*["\']https?://', text, re.I),
             html + " 无外部资源引用",
         )
+check(
+    os.path.isfile(os.path.join(SRC, "vendor", "lamejs.min.js")),
+    "内置 MP3 编码器存在: vendor/lamejs.min.js（唯一第三方代码，本地打包）",
+)
 
 print("== 5. JS 语法（node --check） ===")
 js_files = []
@@ -322,6 +341,35 @@ else:
         "manifest.matches 不含注册表之外的未知域名",
         "extra=" + ",".join(sorted(injected_hosts - all_hosts)),
     )
+
+print("== 11. 音频导出：真 MP3 通路（阶段十三） ==")
+audio_code = strip_comments(read("editor/audio-export.js"))
+check("window.YRAudioExport" in audio_code, "editor/audio-export.js 对外暴露 YRAudioExport")
+check("canEncodeMp3" in audio_code, "内置 MP3 可用性探测（不可用时回退 MediaRecorder 候选链）")
+check(
+    "'yr-pcm-collector'" in audio_code and "editor/pcm-worklet.js" in audio_code,
+    "MP3 通路通过 AudioWorklet（yr-pcm-collector）采集 PCM",
+)
+check(
+    "editor/mp3-worker.js" in audio_code and "chrome.runtime.getURL" in audio_code,
+    "编码任务经 chrome.runtime.getURL 交给本地 Worker（不外链）",
+)
+
+worklet_code = strip_comments(read("editor/pcm-worklet.js"))
+check("AudioWorkletProcessor" in worklet_code, "pcm-worklet.js 继承 AudioWorkletProcessor")
+check("registerProcessor('yr-pcm-collector'" in worklet_code, "pcm-worklet.js 注册 yr-pcm-collector")
+
+worker_code = strip_comments(read("editor/mp3-worker.js"))
+check("Mp3Encoder" in worker_code, "mp3-worker.js 使用内置 lamejs 的 Mp3Encoder")
+check("vendor/lamejs.min.js" in worker_code, "mp3-worker.js 仅加载本地编码器文件")
+
+editor_html = read("editor.html")
+lame_pos = editor_html.find('src="vendor/lamejs.min.js"')
+audio_pos = editor_html.find('src="editor/audio-export.js"')
+check(
+    lame_pos != -1 and audio_pos != -1 and lame_pos < audio_pos,
+    "editor.html 先加载本地编码器、再加载音频导出模块",
+)
 
 print()
 if errors:

@@ -5,7 +5,8 @@
  * 选中区间两侧压暗、区间高亮，左右两端各一个可拖动的黄色把手；白色细线为播放头。
  *
  * 交互：
- * - 拖动左 / 右把手 → 修改保留区间（start / end），期间逐帧回调 onRangeChange；
+ * - 拖动左 / 右把手 → 修改保留区间（start / end），期间逐帧回调 onRangeChange，
+ *   并同步把这条黄线的位置作为预览位置回调 onSeek（白色播放头贴合黄线、上方预览随拖动实时变化）；
  * - 点击或拖动把手之外的胶片 → 预览 seek（onSeek），用于即时预览该时刻画面。
  *
  * 只负责「时间轴选区」这一件事，与视频加载 / 裁剪导出完全解耦。
@@ -134,6 +135,11 @@ window.YRTrimBar = (() => {
           st.end = next;
         }
         render();
+        // 拖动黄线时让白色播放头贴合正在移动的这根黄线，
+        // 使上方预览窗口随拖动实时显示该位置画面（而非松手后才更新）。
+        const follow = mode === 'start' ? st.start : st.end;
+        st.lastTime = follow;
+        if (o.onSeek) o.onSeek(follow, false);
         if (o.onRangeChange) o.onRangeChange({ start: st.start, end: st.end, source: mode, committing: false });
       } else if (mode === 'scrub') {
         const t = clamp(timeFromClientX(clientX - st.dragDx), 0, st.duration);

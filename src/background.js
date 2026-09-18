@@ -40,7 +40,7 @@
   /** 当前录制关联的标签页 ID（用于路由离屏广播给 content script） */
   let activeTabId = null;
 
-  /** 当前录制关联的站点 id（'youtube' / 'bilibili' / 'dailymotion' / 'vimeo' / 'instagram' / 'facebook' / 'tiktok'，由 popup 上报或从标签页 URL 识别） */
+  /** 当前录制关联的站点 id（'youtube' / 'bilibili' / 'dailymotion' / 'vimeo' / 'instagram' / 'facebook' / 'tiktok' / 'douyin'，由 popup 上报或从标签页 URL 识别） */
   let activeSiteId = null;
 
   /**
@@ -60,6 +60,7 @@
     if (host.indexOf('instagram.com') >= 0) return 'instagram';
     if (host.indexOf('facebook.com') >= 0) return 'facebook';
     if (host.indexOf('tiktok.com') >= 0) return 'tiktok';
+    if (host.indexOf('douyin.com') >= 0) return 'douyin';
     return null;
   }
 
@@ -72,6 +73,7 @@
     if (siteId === 'instagram') return 'Instagram';
     if (siteId === 'facebook') return 'Facebook';
     if (siteId === 'tiktok') return 'TikTok';
+    if (siteId === 'douyin') return 'Douyin';
     return '';
   }
 
@@ -194,7 +196,7 @@
       type: 'basic',
       title: '正在录制' + (siteText ? ' ' + siteText + ' ' : ' ') + '视频',
       message: '全屏观看时本通知保持可见；完成后视频自动保存到下载目录。',
-      contextMessage: '视频录制器（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok）',
+      contextMessage: '视频录制器（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok / 抖音）',
       requireInteraction: true,
       priority: 1,
       buttons: [{ title: '停止并保存' }],
@@ -207,7 +209,7 @@
       type: 'basic',
       title: ok ? '录制完成 · 视频已保存' : '录制完成 · 保存失败',
       message: message || (ok ? '视频已保存到下载目录。' : '未能保存文件，请检查浏览器下载设置。'),
-      contextMessage: '视频录制器（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok）',
+      contextMessage: '视频录制器（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok / 抖音）',
       requireInteraction: false,
     });
   }

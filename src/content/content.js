@@ -51,7 +51,7 @@
   /** 心跳间隔（ms）：持续重取，天然覆盖滚动 / 缩放 / 全屏 / SPA 切视频等布局变化 */
   const RECT_INTERVAL_MS = 120;
 
-  /** 站点识别库（shared/sites.js）：站点注册表与各站点播放器候选（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok） */
+  /** 站点识别库（shared/sites.js）：站点注册表与各站点播放器候选（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok / 抖音） */
   const YRSITE_LIB = window.YRSites || null;
 
   /** 当前页面所属站点定义（由 shared/sites.js 按 host 识别；识别失败为 null，走下方仅含 YouTube 的兜底） */
@@ -225,7 +225,7 @@
    * （用于裸 `video` 通用兜底）。
    * 要求：真实可见（尺寸 ≥ 4px）且已解码出片源（videoWidth/Height > 0，避免把
    * 加载中 / 空壳的 video 当候选）。主播放器通常占页面最大矩形，因此该启发式在
-   * YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok 等有多个 video 的页面上都能命中正在播放的主视频。
+   * YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok / 抖音 等有多个 video 的页面上都能命中正在播放的主视频。
    * 找不到可见 video 时返回 null（调用方继续探测其它候选）。
    */
   function largestVisibleVideo() {
@@ -519,7 +519,7 @@
     switch (message.type) {
       case 'YR_PING': {
         // popup 就绪探测：能收到即说明本页已注入脚本（配合 manifest 的域名限定 =
-        // YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok 播放页）；site 供 popup 展示站点与 background 生成文件名
+        // YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok / 抖音 播放页）；site 供 popup 展示站点与 background 生成文件名
         const currentSite =
           YRSITE_LIB && typeof YRSITE_LIB.detectCurrent === 'function' ? YRSITE_LIB.detectCurrent() : null;
         sendResponse({ ok: true, hasPlayer: !!readPlayerRect(), site: currentSite ? currentSite.id : '' });

@@ -48,7 +48,6 @@
       <button id="btn-play" class="ed-playbtn" type="button" title="播放 / 暂停所选区间">
         <span class="ed-ico ed-ico-play" id="ico-play"></span>
       </button>
-      <button id="btn-mute" class="ed-soundbtn" type="button">声音：关</button>
       <span class="ed-time" id="cur-time">00:00</span>
       <span class="ed-sep">/</span>
       <span class="ed-time" id="total-time">00:00</span>
@@ -74,11 +73,22 @@
 
   <footer class="ed-foot">
     <div class="ed-status" id="status" role="status"></div>
+    <label class="ed-name" id="name-opt" title="保存时使用的文件名（不含扩展名；视频与音频同名）">
+      <span class="ed-name-label">文件名</span>
+      <input type="text" id="opt-name" value="video" spellcheck="false" autocomplete="off" />
+    </label>
+    <label class="ed-audio" id="audio-opt" title="">
+      <input type="checkbox" id="opt-audio" checked />
+      <span id="audio-label">同时保存音频</span>
+    </label>
     <button id="btn-save" class="ed-btn ed-btn-primary ed-save" type="button" disabled>保存并替换原文件</button>
   </footer>
 
   <script src="shared/pending-video.js"></script>
+  <!-- 本地内置的纯 JS MP3 编码器（浏览器原生无 MP3 编码能力，详见 editor/audio-export.js） -->
+  <script src="vendor/lamejs.min.js"></script>
   <script src="editor/trim-bar.js"></script>
+  <script src="editor/audio-export.js"></script>
   <script src="editor/exporter.js"></script>
   <script src="editor/editor.js"></script>
 </body>

@@ -3,7 +3,7 @@
  *
  * 【背景】
  * 扩展从「只支持 YouTube」逐步扩展为「YouTube + Bilibili（B 站）+ Dailymotion + Vimeo +
- * Instagram + Facebook + TikTok」。
+ * Instagram + Facebook + TikTok + 抖音（Douyin）」。
  * 各站点的录制链路（tabCapture → 定位 video → canvas 裁剪 → MediaRecorder）完全一致，
  * 差别只在于：
  *   1. 注入域名（见 manifest.json 的 content_scripts.matches）；
@@ -14,7 +14,7 @@
  * 本模块是站点差异的「唯一事实来源」。每个站点在 SITES 注册表里是一条记录，记录中
  * 内嵌它自己的播放器候选列表（playerSelectors）与容器级兜底（containerSelectors）：
  *   - content.js / countdown.js 先 detectCurrent() 命中当前站点，再只取**本站点**的
- *     候选 + 一条通用兜底进行探测 —— 不再像早期那样把七个站点的选择器平铺成一个
+ *     候选 + 一条通用兜底进行探测 —— 不再像早期那样把八个站点的选择器平铺成一个
  *     全局大数组、每 120ms 心跳全量遍历；
  *   - 输出文件名前缀（offscreen.js）、通知站点名（background.js）等仍因 MV3 上下文
  *     隔离而各有一份副本，verify_extension.py 会静态断言它们与本注册表一致，防止漂移。
@@ -188,6 +188,30 @@
         '.video-player video',
         '[data-e2e="video-player"]',
       ]),
+    },
+    {
+      id: 'douyin',
+      label: 'Douyin',
+      labelZh: '抖音',
+      filePrefix: 'Douyin',
+      hostSuffixes: ['douyin.com'],
+      // 抖音网页版（www.douyin.com）的短视频播放器基于字节自家的 XGPlayer：真实 <video>
+      // 直接渲染进主文档，外层容器沿用 xg-* / xgplayer 命名空间（.xg-video-container 为
+      // 官方页面上的视频容器，.xgplayer* 为播放器外壳，具体类名随版本变化）。
+      // 视频详情页 /user/…/video/… 只有一个主 video；首页「推荐」为 swiper 轮播，同屏
+      // 多条视频时补上「当前激活一格」语义（.swiper-slide-active）优先命中，
+      // 仍不确定时由通用 `video` 兜底按「可见面积最大的已解码 video」收尾。
+      playerSelectors: [
+        '.xg-video-container video',
+        '.xgplayer video',
+        '.xgplayer-video',
+        '#douyin-player video',
+        '.douyin-player video',
+        '.video-player video',
+        '[data-e2e="feed-active-video"] video',
+        '.swiper-slide-active video',
+        'main video',
+      ],
     },
   ];
 

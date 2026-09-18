@@ -1,7 +1,8 @@
 # YouTube 播放器录制插件 设计文档
 
 > 项目：Chrome Manifest V3 浏览器扩展 —— 在 YouTube 播放页手动点击触发，捕获当前标签页完整画面与页面内音频，用 Canvas 裁剪出播放器区域，输出带音频的视频文件并下载到本地：原生优先输出 **MP4（H.264/AAC）**，浏览器或系统不支持时自动回退 **webm**。
-> 技术约束：仅使用浏览器原生 JavaScript / TypeScript（TS 仅作类型标注），零第三方依赖，无 ffmpeg 与任何二次转码工具（MP4 由 `MediaRecorder` 原生录制，不引入录后转码）。
+> 技术约束：仅使用浏览器原生 JavaScript / TypeScript（TS 仅作类型标注），无 ffmpeg、无构建步骤、不引远程脚本（MP4 由 `MediaRecorder` 原生录制，不引入录后转码）。
+> **唯一例外**：为在「同时保存音频」中输出真 MP3（浏览器原生不具备任何 MP3 编码能力），随包内置一份纯 JS 编码器 `src/vendor/lamejs.min.js`（lamejs 1.2.1 / LGPL-3.0 / 未做修改），详见 4.9。
 
 > **重要架构变更（阶段八）**：录制控件已从「页面内注入浮层」上移到**扩展图标弹窗（popup）**，content script 变为**零注入**的无界面脚本。
 > 原因：`chrome.tabCapture` 捕获的是整个标签页的合成画面，任何注入到页面里的浮层（面板 / 模态框 / 加载遮罩 / toast）都会与播放器一起被合成进捕获帧、出现在最终视频中；而播放器区域会随全屏 / 剧场模式 / 窗口尺寸变化，「浮层恰好不压到播放器」无法稳定保证。popup 是独立扩展页面，不属于被捕获标签页的渲染内容，因此画面永远干净。
@@ -383,9 +384,90 @@ JSON 数据（Blob 无法稳定跨上下文传递）；`chrome.downloads` 只能
   → 编辑器裁剪完成 → chrome.downloads.download({ filename: 原名, conflictAction:'overwrite' })
 ```
 
-**技术边界（与阶段一「零第三方依赖」一致）**：时间裁剪 = 浏览器原生「重编码」，
+**技术边界**：时间裁剪 = 浏览器原生「重编码」（不依赖任何第三方库），
 非容器级无损切割（后者需 mp4box / ffmpeg 之类）；导出耗时接近被选区间实际时长；
 二次编码会带来轻微再压缩损耗。这些限制在编辑器内以提示文案说明。
+
+---
+
+## 4.9 保存时同时提取音频（阶段十三）
+
+**目标**：编辑窗口「保存并替换原文件」左侧新增勾选项「同时保存音频」（默认勾选，偏好持久化在
+`storage.sync` 的 `yrSaveAudio`）。勾选后，保存 MP4 的同时把**所选区间**的原声另存为一份独立音频文件。
+
+### 4.9.1 为什么必须内置一个 MP3 编码器
+
+浏览器**不存在**可用的原生 MP3 编码能力，三条可能路径均已排除：
+
+| 路径 | 结论 |
+| --- | --- |
+| `MediaRecorder` | 只提供 AAC（`audio/mp4`）与 Opus（`audio/webm` / `audio/ogg`），无 `audio/mpeg` |
+| `WebCodecs.AudioEncoder` | Chromium 内置 ffmpeg 只含 MP3 **解码**器，不含 LAME 编码器 |
+| 自己封装容器 | MP3 是编码格式而非容器，无法像 MP4 那样靠封装蜕变 |
+
+要输出货真价实的 `.mp3`，只能打包一份纯 JS/WASM 编码器。本阶段首版为守住「零第三方依赖」
+边界而退让成 M4A（AAC），勾选项因此显示 `.m4a` 而不是用户预期的 `.mp3`；本次改为**内置
+`vendor/lamejs.min.js`**（lamejs 1.2.1，LGPL-3.0，未做任何修改，约 156 KB），把 `.mp3`
+变成默认输出，并把第三方代码收敛到**唯一一个本地文件**：不引 npm、不引构建步骤、
+不引远程脚本（MV3 CSP 本身也禁止外链与 `eval`，lamejs 均不涉及）。
+
+### 4.9.2 输出格式：主通路 + 候选链兜底
+
+首选内置编码器主通路；其任一环节不可用则在**播放开始之前**判定并回退，界面文案据实显示扩展名：
+
+1. **内置 lamejs**（AudioWorklet 采 PCM + Worker 编码）→ `.mp3`
+2. `audio/mpeg` → `.mp3`（浏览器原生支持时才走，目前 Chrome 不支持）
+3. `audio/mp4;codecs=mp4a.40.2` → `.m4a`（AAC-LC，与 MP4 音轨同族、兼容性最好）
+4. `audio/webm;codecs=opus` → `.weba`
+5. `audio/ogg;codecs=opus` → `.ogg`
+6. `audio/webm` → `.weba`
+
+### 4.9.3 为什么「边播边录」而不是离线解码
+
+导出内核本来就要把选区实时播放一遍才能重编码画面。音频提取**搭同一次播放的顺风车**：
+
+- **主通路**：在 Web Audio 图上再挂一个 `AudioWorkletNode`（`editor/pcm-worklet.js`），
+  按 4096 帧（≈85 ms @48 kHz）批量取出原声 PCM，主线程零拷贝转交 `editor/mp3-worker.js`，
+  由内置 lamejs 编码成 MP3 码流；
+- **兜底通路**：复用同一音轨再挂一个纯音频 `MediaRecorder`；
+- 两条链路都与主录制同时起停 —— 不额外播放一遍、不额外等待（导出耗时不变）；
+- 视频与音频取自同一次播放，天然同起同止、时长一致；
+- 不需要把整段音频解码成 PCM 进内存（长视频那样会爆内存，这也是拒绝
+  「先录 AAC 再 `decodeAudioData` 转码成 MP3」的原因）。
+
+**为什么编码必须放进 Worker**：lamejs 是纯 JS，编码 1 秒音频要占用主线程 20~50 ms，
+而画面靠 `requestAnimationFrame` 逐帧画进 canvas，主线程被占用就会掉帧、成片卡顿。
+放进 Worker 后主线程只做 PCM 转发（≈12 次/秒、每次 32 KB），画面节奏完全不受影响。
+
+### 4.9.4 失败语义（音频只是附加产物）
+
+`recordAudio()` 是**尽力而为**的：通路准备失败、结果为空一律返回 `null`，
+`runTask`（播放 + 主录制）必定且只执行一次；只有主流程自身出错才向上抛。
+准备阶段（尚未播放）失败会**安全回退**到 MediaRecorder 候选链；播放期间编码出错则放弃音频产物。
+最终结果里 `audio` 字段单独回传 `{ok:true,filename,mime}` 或 `{ok:false,error}`，
+**音频失败绝不影响视频的保存结果**，界面如实提示原因（`editor.js` 中视频成功、音频失败时
+状态行为中性色而非红色）。
+
+### 4.9.5 新增 / 改动文件
+
+| 文件 | 改动 |
+| --- | --- |
+| `vendor/lamejs.min.js` | **新增**：本地内置的纯 JS MP3 编码器（唯一第三方代码，LGPL-3.0） |
+| `editor/pcm-worklet.js` | **新增**：AudioWorklet，按块采集原声 PCM（处理器名 `yr-pcm-collector`） |
+| `editor/mp3-worker.js` | **新增**：Worker，用内置 lamejs 把 PCM 编成 MP3 码流 |
+| `editor/audio-export.js` | **新增**：MP3 主通路 + MediaRecorder 候选链探测、偏好读写、`audioFileName()`、`recordAudio()` |
+| `editor/exporter.js` | `exportClip` 新增 `opts.exportAudio`；播放与主录制收敛为 `playAndRecord()`；把 `audioContext` 交给音频通路；返回新增 `audio` 字段；新增 `saveAudioFile()`（`uniquify` 另存，不覆盖视频） |
+| `editor.html` | 本地引入 `vendor/lamejs.min.js`（位于音频模块之前）；页脚加 `#opt-audio` 勾选项 |
+| `editor.js` | 勾选项文案按探测结果显示真实扩展名、偏好读写、导出期间禁用、结果提示合并视频与音频 |
+| `editor.css` | 页脚勾选项样式 |
+| `scripts/verify_extension.py` | 编辑窗口文件清单 + 「真 MP3 通路」一致性检查；「零第三方依赖」补充内置编码器说明 |
+
+**音频文件名**：与视频同名、仅扩展名不同（`xxx.mp4` → `xxx.mp3`），`conflictAction: 'uniquify'`
+（不覆盖任何已有文件，与视频覆盖原文件的行为相互独立）。
+
+**第三方依赖边界**：`vendor/lamejs.min.js` 是全项目唯一的第三方代码，且仅服务于「输出真 MP3」
+这一项能力；若日后出现浏览器原生 MP3 编码（`WebCodecs` / `MediaRecorder` 支持 `audio/mpeg`），
+移除该文件即可，主通路会自动回到候选链。
 
 ---
 

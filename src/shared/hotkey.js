@@ -3,7 +3,7 @@
  *
  * 【为什么单独成文件】
  * 同一份快捷键配置要被三处消费：弹窗设置模态框（读取 / 写入 / 展示）、content 脚本
- * （在视频播放页内监听按键，站点为 YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok）、以及弹窗主
+ * （在视频播放页内监听按键，站点为 YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok / 抖音）、以及弹窗主
  * 界面的提示文案。三处必须共用同一套规范化与匹配规则，否则会出现「设置里显示
  * Alt+R、页面里却只认 R」这类不一致。
  *
@@ -94,7 +94,7 @@
     [{ key: 'l', meta: true }, '浏览器地址栏'],
   ];
 
-  /** 站点播放器自带快捷键（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok 等视频播放器常用）：覆盖后播放器将不再响应该键 */
+  /** 站点播放器自带快捷键（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok / 抖音 等视频播放器常用）：覆盖后播放器将不再响应该键 */
   const PLAYER_SHORTCUTS = {
     k: '播放 / 暂停',
     j: '快退 10 秒',
@@ -245,7 +245,7 @@
         keyLabel(combo.key) +
         ' 是视频播放器快捷键（' +
         PLAYER_SHORTCUTS[combo.key] +
-        '，YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok 等），设置后播放器将不再响应该键。'
+        '，YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok / 抖音 等），设置后播放器将不再响应该键。'
       );
     }
     return '';
