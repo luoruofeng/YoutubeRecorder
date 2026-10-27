@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>声音裁剪</title>
+  <link rel="stylesheet" href="editor/editor.css" />
+  <link rel="stylesheet" href="audio/audio-trim.css" />
+</head>
+<body>
+  <header class="ed-head">
+    <div class="ed-title">
+      <div class="ed-row">
+        <h1 class="ed-h1">声音裁剪</h1>
+        <span class="ed-close-hint" id="head-hint">裁剪后会替换刚保存的音频文件</span>
+      </div>
+      <div class="ed-file" id="file-name" title="">—</div>
+    </div>
+    <button id="btn-close" class="ed-btn ed-btn-ghost" type="button">取消</button>
+  </header>
+
+  <main class="ed-main">
+    <!-- 波形区：上方播放控制 + 下方可拖动的时间条（与视频裁剪同一套交互） -->
+    <section class="at-stage" id="stage">
+      <audio id="player" preload="auto"></audio>
+
+      <div class="at-clock">
+        <button id="btn-play" class="ed-playbtn" type="button" title="播放 / 暂停所选区间">
+          <span class="ed-ico ed-ico-play" id="ico-play"></span>
+        </button>
+        <span class="at-time" id="cur-time">00:00.0</span>
+        <span class="at-sep">/</span>
+        <span class="at-time at-time-sub" id="total-time">00:00.0</span>
+        <span class="at-tooltip">拖动两端黄色把手选择保留片段；空格 播放 / 暂停；← / → 微调播放位置（Shift 大步）</span>
+      </div>
+
+      <div class="at-wavelane">
+        <div id="trim-bar" class="yrbar at-bar"></div>
+      </div>
+
+      <!-- 没有待裁剪音频（暂存失败 / 已换过别的文件）时的兜底：允许自选本地文件 -->
+      <div class="ed-empty at-empty" id="empty" hidden>
+        <p class="ed-empty-title">没有找到可裁剪的音频</p>
+        <p class="ed-empty-desc">
+          录制一段网页声音并保存后，本页会自动打开并载入刚保存的 MP3 / WAV。也可以直接选择本地音频文件继续：
+        </p>
+        <button id="btn-pick" class="ed-btn ed-btn-primary" type="button">选择本地音频文件</button>
+        <input id="file-picker" type="file" accept="audio/*" hidden />
+      </div>
+
+      <div class="ed-loading" id="loading" hidden>
+        <span class="ed-spinner"></span>
+        <p class="ed-loading-text" id="loading-text">正在准备音频…</p>
+      </div>
+    </section>
+
+    <!-- 区间信息 + 自动裁剪静音 -->
+    <section class="at-toolbar">
+      <div class="ed-stat">
+        <span class="ed-stat-label">保留区间</span>
+        <span class="ed-stat-value" id="range-label">00:00.0 – 00:00.0</span>
+      </div>
+      <div class="ed-stat">
+        <span class="ed-stat-label">裁剪后时长</span>
+        <span class="ed-stat-value" id="clip-dur">00:00.0 / 00:00.0</span>
+      </div>
+      <span class="at-spacer"></span>
+      <label class="at-level" for="silence-level" title="自动裁剪的灵敏度：越保守越不容易误切，越激进越容易把底噪也判为静音">
+        <span class="ed-stat-label">灵敏度</span>
+        <select id="silence-level"></select>
+      </label>
+      <button id="btn-auto" class="ed-btn ed-btn-ghost" type="button" title="自动去掉开头与结尾的静音（中间内容完全保留）">
+        自动裁剪静音
+      </button>
+      <button id="btn-undo" class="ed-btn ed-btn-ghost" type="button" hidden>撤销自动裁剪</button>
+      <button
+        id="btn-gain"
+        class="ed-btn ed-btn-ghost"
+        type="button"
+        aria-expanded="false"
+        aria-controls="gain-panel"
+        title="按百分比提升音量（最高 +133%），保存时写入文件；试听会实时生效"
+      >
+        音量增强
+      </button>
+    </section>
+
+    <!-- 音量增强面板：由上面的按钮展开 / 收起，滑块按百分比调节 -->
+    <section class="at-gain" id="gain-panel" hidden>
+      <div class="at-gain-head">
+        <span class="at-gain-label">音量增强</span>
+        <span class="at-gain-value" id="gain-value">关</span>
+        <span class="at-gain-spacer"></span>
+        <span class="at-gain-db" id="gain-db">0 dB</span>
+      </div>
+      <input
+        id="gain-slider"
+        class="at-gain-slider"
+        type="range"
+        min="0"
+        max="133"
+        step="1"
+        value="0"
+        aria-label="音量增强百分比"
+      />
+      <div class="at-gain-foot">
+        <span class="at-gain-hint" id="gain-hint">原始音量，不做处理</span>
+        <!-- 快捷档位由 audio/audio-gain.js 的 PRESETS 生成（单一数据源） -->
+        <div class="at-gain-presets" id="gain-presets"></div>
+      </div>
+      <p class="at-gain-note">
+        0% 为原声，最高 +133%（约 2.33 倍）。拖动滑块即可试听增强后的效果（只作用于保留区间）；
+        保存时按当前百分比写入文件，接近满幅的瞬态会被柔性压住，不会破音。
+      </p>
+    </section>
+
+    <!-- 编码进度（只在保存期间出现） -->
+    <section class="at-progress" id="progress" hidden>
+      <div class="ed-progress"><i id="progress-bar"></i></div>
+      <div class="at-progress-row">
+        <p class="at-progress-meta" id="progress-meta">正在编码…</p>
+        <button id="btn-cancel-encode" class="ed-btn ed-btn-ghost at-cancel" type="button">取消编码</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="ed-foot">
+    <div class="ed-status" id="status" role="status"></div>
+    <span class="at-target" id="target" title="保存后的文件名">—</span>
+    <button id="btn-save" class="ed-btn ed-btn-primary ed-save" type="button" disabled>保存并替换原文件</button>
+  </footer>
+
+  <script src="shared/pending-audio.js"></script>
+  <script src="audio/audio-analysis.js"></script>
+  <script src="audio/audio-gain.js"></script>
+  <!-- 本地内置的纯 JS MP3 编码器（浏览器原生无 MP3 编码能力），必须先于编码模块加载 -->
+  <script src="vendor/lamejs.min.js"></script>
+  <script src="audio/audio-encode.js"></script>
+  <!-- 时间条组件与视频裁剪共用（同一套把手 / 播放头 / 选区交互） -->
+  <script src="editor/trim-bar.js"></script>
+  <script src="audio/audio-trim.js"></script>
+</body>
+</html>

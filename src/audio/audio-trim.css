@@ -1,0 +1,327 @@
+/* audio-trim.css —— 「声音裁剪」页面样式（阶段十五）
+ *
+ * 复用 editor/editor.css 的设计体系（头部 / 按钮 / 状态栏 / 时间裁剪条），
+ * 这里只补充音频特有的部分：波形舞台、播放控制行、自动裁剪工具栏、编码进度。
+ */
+.at-stage {
+  position: relative;
+  flex: 1;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px 18px;
+  border: 1px solid var(--ed-border);
+  border-radius: 12px;
+  background: var(--ed-surface);
+}
+.at-stage audio {
+  display: none;
+}
+
+/* ---- 播放控制行（波形上方）---- */
+.at-clock {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 2px;
+}
+.at-time {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ed-text);
+}
+.at-time-sub {
+  color: var(--ed-text-sub);
+}
+.at-sep {
+  color: var(--ed-text-sub);
+}
+.at-tooltip {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ed-text-sub);
+  text-align: right;
+}
+
+/* ---- 波形区 ---- */
+/* 波形随窗口高度伸展（像专业音频编辑器），窄窗口下也保有最小高度 */
+.at-wavelane {
+  flex: 1;
+  min-height: 156px;
+  position: relative;
+}
+.yrbar.at-bar {
+  position: absolute;
+  inset: 0;
+  height: auto;
+  cursor: default;
+}
+.yrbar.at-bar.is-busy {
+  pointer-events: none;
+  opacity: 0.7;
+}
+
+/* ---- 空态 / 载入中：覆盖整张卡片 ----
+ * 视频编辑器里浮层盖的是黑色画面区，这里是浅色卡片，因此把浮层的深色底与
+ * 浅色文字一并改回主题色，避免出现"黑框套白边"的重影。 */
+.at-stage .ed-empty,
+.at-stage .ed-loading {
+  border-radius: 12px;
+  background: var(--ed-surface);
+  color: var(--ed-text);
+}
+.at-stage .ed-empty-desc,
+.at-stage .ed-loading-text {
+  color: var(--ed-text-sub);
+}
+.at-stage .ed-spinner {
+  border-color: rgba(0, 0, 0, 0.12);
+  border-top-color: var(--ed-primary);
+}
+@media (prefers-color-scheme: dark) {
+  .at-stage .ed-spinner {
+    border-color: rgba(255, 255, 255, 0.2);
+    border-top-color: var(--ed-primary);
+  }
+}
+
+/* ---- 工具栏（保留区间 / 灵敏度 / 自动裁剪）---- */
+.at-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  row-gap: 10px;
+}
+.at-spacer {
+  flex: 1 1 auto;
+}
+.at-level {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ed-text-sub);
+  white-space: nowrap;
+}
+.at-level select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--ed-border);
+  border-radius: 8px;
+  background: var(--ed-surface);
+  color: var(--ed-text);
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.at-level select:focus {
+  outline: none;
+  border-color: var(--ed-primary);
+  box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.18);
+}
+.at-level select:disabled {
+  color: var(--ed-text-sub);
+  background: var(--ed-ghost-bg);
+  cursor: not-allowed;
+}
+#btn-auto,
+#btn-undo,
+#btn-gain {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+/* 已设置增强时按钮保持"开启"状态，收起面板也能一眼看到当前档位 */
+#btn-gain.is-on {
+  color: var(--ed-primary);
+  background: rgba(26, 115, 232, 0.12);
+}
+#btn-gain.is-on:hover:not(:disabled) {
+  background: rgba(26, 115, 232, 0.18);
+}
+@media (prefers-color-scheme: dark) {
+  #btn-gain.is-on {
+    background: rgba(66, 133, 244, 0.22);
+  }
+  #btn-gain.is-on:hover:not(:disabled) {
+    background: rgba(66, 133, 244, 0.3);
+  }
+}
+
+/* ---- 音量增强面板 ----
+ * 注意：面板用 display:flex 排版，作者样式会覆盖 hidden 默认的 display:none，
+ * 必须显式补回 [hidden] 规则（与 .at-progress / .ed-empty 同款陷阱）。 */
+.at-gain[hidden] {
+  display: none;
+}
+.at-gain {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--ed-border);
+  border-radius: 12px;
+  background: var(--ed-surface);
+}
+.at-gain-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.at-gain-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.at-gain-value {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ed-primary);
+}
+.at-gain-spacer {
+  flex: 1 1 auto;
+}
+.at-gain-db {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ed-text-sub);
+}
+.at-gain-slider {
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--ed-primary);
+  cursor: pointer;
+}
+.at-gain-slider:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.at-gain-slider:focus-visible {
+  outline: 2px solid var(--ed-primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.at-gain-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  row-gap: 8px;
+}
+.at-gain-hint {
+  flex: 1 1 240px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ed-text-sub);
+}
+.at-gain-presets {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.at-chip {
+  height: 26px;
+  padding: 0 11px;
+  border: 1px solid var(--ed-border);
+  border-radius: 13px;
+  background: var(--ed-ghost-bg);
+  color: var(--ed-ghost-text);
+  font-size: 12px;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.at-chip:hover:not(:disabled) {
+  background: var(--ed-ghost-hover);
+}
+.at-chip.is-active {
+  border-color: var(--ed-primary);
+  color: var(--ed-primary);
+  background: rgba(26, 115, 232, 0.12);
+}
+@media (prefers-color-scheme: dark) {
+  .at-chip.is-active {
+    background: rgba(66, 133, 244, 0.22);
+  }
+}
+.at-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.at-gain-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ed-text-sub);
+}
+
+
+/* ---- 编码进度 ---- */
+.at-progress[hidden] {
+  display: none;
+}
+.at-progress {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--ed-border);
+  border-radius: 10px;
+  background: var(--ed-surface);
+}
+.at-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.at-progress-meta {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ed-text-sub);
+}
+.at-cancel {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+/* ---- 底部：目标文件名 ---- */
+.at-target {
+  flex: none;
+  max-width: 380px;
+  font-size: 12px;
+  color: var(--ed-text-sub);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.at-target.is-overwrite {
+  color: #b06000;
+}
+@media (prefers-color-scheme: dark) {
+  .at-target.is-overwrite {
+    color: #fdd663;
+  }
+}
+
+/* 窄窗口下把工具栏 / 播放提示折行，避免挤出可视区 */
+@media (max-width: 720px) {
+  .at-tooltip {
+    display: none;
+  }
+  .at-target {
+    max-width: 100%;
+  }
+}

@@ -15,9 +15,47 @@
  * 通过 getUserMedia 消费。REC_START 由 popup 以 YR_START 请求发起，
  * 本文件确保离屏存在并转发带 streamId 的 REC_START（带回执）；REC_STOP /
  * PLAYER_RECT 等仍为广播消息由 offscreen 直接消费；REC_STATE idle 触发离屏回收。
+ *
+ * 「录制网页声音」（纯音频，MP3 / WAV）是与视频完全独立的一条链路：状态机、
+ * 启动握手、下载代理都在 audio/background-audio.js，本文件只负责接线与互斥。
  */
+// service worker 是传统脚本（manifest 未声明 type: module），用 importScripts 引入
+// 音频录制的后台模块；它挂载 self.YRAudioBg，供下面的消息路由与接线使用。
+importScripts('audio/background-audio.js');
+
 (() => {
   'use strict';
+
+  /**
+   * 「录制网页声音」后台模块（audio/background-audio.js，由文件顶部的 importScripts
+   * 同步挂到 self.YRAudioBg）。这里兜一个空实现：即使该文件因故未加载，视频录制
+   * 与其余功能也不会因缺方法而抛错，弹窗只会收到「模块未加载」的明确提示。
+   */
+  const AudioBg =
+    self.YRAudioBg ||
+    {
+      configure() {},
+      start(tabId, format, respond) {
+        if (respond) respond({ ok: false, message: '音频录制模块未加载，请重新加载扩展。' });
+      },
+      stop(respond) {
+        if (respond) respond({ ok: false, message: '音频录制模块未加载，请重新加载扩展。' });
+      },
+      reset(respond) {
+        if (respond) respond({ ok: true });
+      },
+      getState() {
+        return { phase: 'idle', active: false };
+      },
+      isActive() {
+        return false;
+      },
+      handleState() {},
+      handleDownload(message, respond) {
+        if (respond) respond({ ok: false, message: '音频录制模块未加载，请重新加载扩展。' });
+        return true;
+      },
+    };
 
   const OFFSCREEN_URL = 'offscreen.html';
   const OFFSCREEN_REASON = 'USER_MEDIA';
@@ -189,6 +227,75 @@
     }
   }
 
+  // ===================== 保存后裁剪声音：在新标签页打开裁剪页（阶段十五） =====================
+  //
+  // 与视频的「先弹询问小窗，用户点『去裁剪』再打开编辑器」不同，音频保存成功后
+  // 直接在新标签页打开「声音裁剪」：音频裁剪是离线编码（不需要像视频那样实时播一遍），
+  // 打开成本低，用户就是想马上把两头的静音剪掉。
+  //
+  // 复用策略：记录上次打开的裁剪页标签页 id，再次保存时只把该标签页重新加载，
+  // 避免每录一次就多一个标签页（重新加载即可读到最新的待裁剪音频）。
+  // 注意：不需要 tabs 权限 —— 创建 / 更新标签页都不要求声明权限。
+
+  /** 裁剪页标签页 id 在 storage.session 中的键 */
+  const AUDIO_TRIM_TAB_KEY = 'yrAudioTrimTabId';
+
+  function rememberAudioTrimTab(tab) {
+    if (!tab || typeof tab.id !== 'number') return;
+    try {
+      if (chrome.storage && chrome.storage.session) {
+        chrome.storage.session.set({ [AUDIO_TRIM_TAB_KEY]: tab.id }).catch(() => {});
+      }
+    } catch (err) {
+      /* storage.session 不可用：只是失去复用能力，不影响打开 */
+    }
+  }
+
+  function createAudioTrimTab() {
+    try {
+      chrome.tabs.create({ url: chrome.runtime.getURL('audio-trim.html'), active: true }, (tab) => {
+        if (chrome.runtime.lastError || !tab) return;
+        rememberAudioTrimTab(tab);
+      });
+    } catch (err) {
+      /* tabs API 不可用（极少数环境）：本次不打开，裁剪文件仍在下载目录 */
+    }
+  }
+
+  /** 打开（或复用并刷新）「声音裁剪」标签页 */
+  function openAudioTrimTab() {
+    const url = chrome.runtime.getURL('audio-trim.html');
+    let reuse = null;
+    try {
+      if (chrome.storage && chrome.storage.session) {
+        reuse = chrome.storage.session.get(AUDIO_TRIM_TAB_KEY).then((data) => data && data[AUDIO_TRIM_TAB_KEY]);
+      }
+    } catch (err) {
+      reuse = null;
+    }
+    if (!reuse) {
+      createAudioTrimTab();
+      return;
+    }
+    reuse
+      .then((tabId) => {
+        if (typeof tabId !== 'number') {
+          createAudioTrimTab();
+          return;
+        }
+        try {
+          chrome.tabs.update(tabId, { url, active: true }, (tab) => {
+            // 标签页已被关闭 / 改成别的页面：退回新建
+            if (chrome.runtime.lastError || !tab) createAudioTrimTab();
+            else rememberAudioTrimTab(tab);
+          });
+        } catch (err) {
+          createAudioTrimTab();
+        }
+      })
+      .catch(() => createAudioTrimTab());
+  }
+
   /** 录制中常驻通知（全屏场景的「正在录制」指示；标题按录制站点显示） */
   function showRecordingNotif() {
     const siteText = siteNameForText(activeSiteId);
@@ -212,6 +319,56 @@
       contextMessage: '视频录制器（YouTube / Bilibili / Dailymotion / Vimeo / Instagram / Facebook / TikTok / 抖音）',
       requireInteraction: false,
     });
+  }
+
+  // ===================== 网页声音（音频）录制：通知与徽标 =====================
+  //
+  // 与视频录制共用同一套通知 / 徽标机制，但使用独立 id 与文案，避免两条链路
+  // 互相覆盖（视频链路仍以 NOTIF_REC_ID / NOTIF_RESULT_ID 为准）。
+
+  const AUDIO_NOTIF_REC_ID = 'yr-audio-recording';
+  const AUDIO_NOTIF_RESULT_ID = 'yr-audio-result';
+
+  /** 音频录制中的常驻通知（含「停止并保存」按钮，切走标签页也能停） */
+  function showAudioRecordingNotif() {
+    createNotif(AUDIO_NOTIF_REC_ID, {
+      type: 'basic',
+      title: '正在录制网页声音',
+      message: '页面声音会照常播放；结束后音频自动保存到下载目录。',
+      contextMessage: '视频录制器（网页声音 · MP3 / WAV）',
+      requireInteraction: true,
+      priority: 1,
+      buttons: [{ title: '停止并保存' }],
+    });
+  }
+
+  function clearAudioNotif() {
+    clearNotif(AUDIO_NOTIF_REC_ID);
+  }
+
+  /** 音频保存结果的一次性通知 */
+  function showAudioResultNotif(ok, message) {
+    createNotif(AUDIO_NOTIF_RESULT_ID, {
+      type: 'basic',
+      title: ok ? '网页声音已保存' : '网页声音保存失败',
+      message: message || (ok ? '音频已保存到下载目录。' : '未能保存音频文件，请检查浏览器下载设置。'),
+      contextMessage: '视频录制器（网页声音 · MP3 / WAV）',
+      requireInteraction: false,
+    });
+  }
+
+  /** 音频录制期间的图标徽标（false = 恢复为视频相位对应的徽标） */
+  function setAudioBadge(on) {
+    try {
+      if (on) {
+        chrome.action.setBadgeText({ text: 'AUD' });
+        chrome.action.setBadgeBackgroundColor({ color: '#0f9d58' });
+      } else {
+        updateBadge(yrState.phase);
+      }
+    } catch (err) {
+      /* 徽标不可用不影响主流程 */
+    }
   }
 
   /** 启动时的状态水合（SW 可能已被回收重建，内存变量会丢失） */
@@ -820,6 +977,15 @@
       respondStart({ ok: false, code: 'no-tab', message: '未找到当前标签页，无法开始录制。' });
       return;
     }
+    // 互斥：音频录制占用着该标签页的 tabCapture，必须先停止音频再录视频
+    if (AudioBg.isActive()) {
+      respondStart({
+        ok: false,
+        code: 'audio-busy',
+        message: '正在录制网页声音，请先点击音频面板的「停止录制」，再开始视频录制。',
+      });
+      return;
+    }
     readCountdownSec().then((seconds) => {
       if (seconds <= 0) {
         beginRecording(targetTabId, respondStart);
@@ -1091,6 +1257,70 @@
         break;
       }
 
+      // ===================== 录制网页声音（纯音频） =====================
+      //
+      // 状态机与下载代理都在 audio/background-audio.js（AudioBg），
+      // 这里只做消息分发，保持视频主流程的分支结构清晰。
+
+      case 'YR_AUD_START': {
+        // 弹窗点击「录制网页声音」：tabId 由弹窗显式传入（扩展页无 sender.tab）
+        const respondAudStart = sendResponse || function () {};
+        AudioBg.start(message.tabId || (sender.tab && sender.tab.id), message.format, respondAudStart);
+        return true; // 异步回执
+      }
+
+      case 'YR_AUD_STOP': {
+        // 弹窗点击「停止录制」：停采 → 编码 → 下载，进度由 AUD_STATE 广播推进
+        console.log('[YR-bg] 收到 YR_AUD_STOP');
+        AudioBg.stop(sendResponse || function () {});
+        return true; // 异步回执
+      }
+
+      case 'YR_AUD_RESET': {
+        // 启动失败 / 卡住时的兜底复位（不导出，直接丢弃残留会话）
+        console.log('[YR-bg] 收到 YR_AUD_RESET');
+        AudioBg.reset(sendResponse || function () {});
+        return true;
+      }
+
+      case 'YR_AUD_GET_STATE': {
+        // 弹窗打开时回查（弹窗可随时关闭，状态权威在后台）
+        const respondAudState = sendResponse || function () {};
+        try {
+          respondAudState({ ok: true, state: AudioBg.getState() });
+        } catch (err) {
+          /* 弹窗已关闭：忽略 */
+        }
+        break;
+      }
+
+      case 'AUD_STATE': {
+        // 离屏广播的音频录制状态：维护全局状态 / 徽标 / 通知
+        AudioBg.handleState(message);
+        break;
+      }
+
+      case 'AUD_DOWNLOAD_FILE': {
+        // 离屏无法直接调用 chrome.downloads，由后台代理执行并跟踪结果
+        AudioBg.handleDownload(message, sendResponse);
+        return true;
+      }
+
+      case 'YR_AUDIO_PENDING': {
+        // 离屏：音频保存成功且已暂存 OPFS → 在新标签页打开「声音裁剪」
+        if (message && message.ok) {
+          console.log('[YR-bg] 收到 YR_AUDIO_PENDING → 打开声音裁剪标签页');
+          openAudioTrimTab();
+        }
+        break;
+      }
+
+      case 'YR_AUD_OPEN_TRIM': {
+        // 弹窗里的「打开声音裁剪」：标签页被关掉后想再回来修时使用
+        openAudioTrimTab();
+        break;
+      }
+
       default:
         break;
     }
@@ -1127,6 +1357,17 @@
 
   try {
     chrome.notifications.onButtonClicked.addListener((notificationId, buttonIndex) => {
+      // 音频录制的常驻通知：按钮 = 停止并保存
+      if (notificationId === AUDIO_NOTIF_REC_ID) {
+        if (buttonIndex !== 0) return;
+        if (AudioBg.isActive()) {
+          console.log('[YR-bg] 音频通知按钮：停止并保存');
+          AudioBg.stop(function () {});
+        } else {
+          clearAudioNotif();
+        }
+        return;
+      }
       if (notificationId !== NOTIF_REC_ID || buttonIndex !== 0) return;
       if (yrState.phase === 'recording') {
         // 通知按钮 = 停止并保存：全屏观看时无需退出全屏即可停止
@@ -1141,6 +1382,9 @@
       // 点击主体：录制中保留（它本身就是全屏时的录制指示）；非录制态点击即清除
       if (notificationId === NOTIF_REC_ID && yrState.phase !== 'recording') {
         clearNotif(NOTIF_REC_ID);
+      }
+      if (notificationId === AUDIO_NOTIF_REC_ID && !AudioBg.isActive()) {
+        clearAudioNotif();
       }
     });
   } catch (err) {
@@ -1183,4 +1427,20 @@
   } catch (err) {
     /* storage 不可用则维持当前配置 */
   }
+
+  // ===================== 网页声音（音频）录制：模块接线 =====================
+  //
+  // AudioBg（audio/background-audio.js，见文件顶部的 importScripts）不复制本文件的
+  // 离屏生命周期与通知实现，而是通过下面这组钩子复用，保证「离屏只有一个」
+  // 「通知开关一致」「徽标不与视频相位打架」。
+  AudioBg.configure({
+    ensureOffscreen,
+    releaseOffscreenSoon: scheduleCloseOffscreen,
+    getVideoPhase: () => yrState.phase,
+    setBadge: setAudioBadge,
+    notifyStart: showAudioRecordingNotif,
+    notifyStop: clearAudioNotif,
+    notifyResult: showAudioResultNotif,
+  });
+  console.log('[YR-bg] 音频录制模块已接线');
 })();

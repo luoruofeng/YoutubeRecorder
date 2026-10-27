@@ -139,7 +139,7 @@ if extra:
 
 print("== 4. 零第三方依赖 ==")
 check(not os.path.exists(os.path.join(ROOT, "package.json")), "无 package.json / npm")
-for html in ("popup.html", "offscreen.html", "editor.html"):
+for html in ("popup.html", "offscreen.html", "editor.html", "audio-trim.html"):
     p = os.path.join(SRC, html)
     if os.path.isfile(p):
         text = open(p, encoding="utf-8").read()
@@ -439,6 +439,111 @@ exp_pos = editor_html.find('src="editor/exporter.js"')
 check(
     sub_pos != -1 and exp_pos != -1 and sub_pos < exp_pos,
     "editor.html 先加载字幕模块、再加载导出内核（exporter 依赖它）",
+)
+
+print("== 13. 声音裁剪页面（阶段十五） ==")
+audio_trim_required = [
+    "audio-trim.html",
+    "audio/audio-trim.js",
+    "audio/audio-trim.css",
+    "audio/audio-analysis.js",
+    "audio/audio-gain.js",
+    "audio/audio-encode.js",
+    "shared/pending-audio.js",
+]
+for rel in audio_trim_required:
+    check(os.path.isfile(os.path.join(SRC, rel)), "声音裁剪文件存在: " + rel)
+
+at_html = read("audio-trim.html")
+at_code = strip_comments(read("audio/audio-trim.js"))
+analysis_code = strip_comments(read("audio/audio-analysis.js"))
+gain_code = strip_comments(read("audio/audio-gain.js"))
+encode_code = strip_comments(read("audio/audio-encode.js"))
+pending_audio_code = strip_comments(read("shared/pending-audio.js"))
+
+check(
+    "window.YRPendingAudio" in pending_audio_code and "getDirectory" in pending_audio_code,
+    "shared/pending-audio.js 暴露 YRPendingAudio（OPFS 交接，与视频同源方案）",
+)
+check(
+    "window.YRAudioAnalysis" in analysis_code and "function detectSilence" in analysis_code,
+    "首尾静音检测位于 audio/audio-analysis.js（纯计算，UI 无关）",
+)
+check(
+    "'yr-pcm-collector'" not in encode_code and "editor/mp3-worker.js" in encode_code
+    and "audio/wav-worker.js" in encode_code,
+    "裁剪编码复用既有 MP3 / WAV 编码 Worker（不新增第三方依赖）",
+)
+check(
+    "YRTrimBar" in at_code and 'src="editor/trim-bar.js"' in at_html,
+    "声音裁剪复用视频裁剪的时间条组件（同一套把手 / 播放头交互）",
+)
+check(
+    "YRAudioAnalysis.detectSilence" in at_code and 'id="btn-auto"' in at_html,
+    "「自动裁剪静音」按钮接静音检测（首尾静音自动收缩选区）",
+)
+check(
+    "YRAudioEncode.encode" in at_code and "chrome.downloads.download" in at_code,
+    "保存走离线编码后直接写入下载（无需实时播放一遍）",
+)
+check(
+    "'overwrite'" in at_code and "uniquify" in at_code,
+    "同格式同名的录制音频覆盖原文件，自选本地文件另存（绝不覆盖用户其它文件）",
+)
+check(
+    "chrome.tabCapture" not in at_code,
+    "声音裁剪页面不触碰 tabCapture（架构边界与视频编辑器一致）",
+)
+
+print("== 13.1 音量增强（滑块 · 柔性限幅） ==")
+check(
+    "window.YRAudioGain" in gain_code and "MAX_PERCENT = 133" in gain_code,
+    "音量增强最高 +133% 定义在 audio/audio-gain.js（纯计算，UI 无关）",
+)
+check(
+    "function softClip" in gain_code and "function createProcessor" in gain_code,
+    "增益与柔性限幅（soft knee）集中在纯计算模块，试听与保存共用同一套函数",
+)
+check(
+    'id="btn-gain"' in at_html
+    and 'id="gain-panel"' in at_html
+    and 'id="gain-slider"' in at_html
+    and 'type="range"' in at_html,
+    "工具栏「音量增强」按钮 + 百分比滑块面板",
+)
+check(
+    "YRAudioGain.createProcessor" in at_code and "transform" in encode_code,
+    "保存时由编码器逐块调用增益处理器（不复制整段 PCM）",
+)
+check(
+    "createWaveShaper" in at_code and "createMediaElementSource" in at_code,
+    "试听走 Web Audio（GainNode + WaveShaper），拖动滑块即时可听",
+)
+check(
+    "data-pct" in at_code and "PRESETS" in gain_code,
+    "快捷档位由 audio-gain.js 的 PRESETS 生成（界面不另写一份阈值）",
+)
+
+recorder_code = strip_comments(read("audio/recorder.js"))
+check(
+    "window.YRPendingAudio.save" in recorder_code and "YR_AUDIO_PENDING" in recorder_code,
+    "离屏在保存成功后暂存音频并广播 YR_AUDIO_PENDING",
+)
+check(
+    "openAudioTrimTab" in bg_code and "chrome.tabs.create" in bg_code and "audio-trim.html" in bg_code,
+    "background 在收到 YR_AUDIO_PENDING 后用新标签页打开声音裁剪",
+)
+check(
+    "savedFilename" in strip_comments(read("audio/background-audio.js")),
+    "下载完成后回查真实落盘文件名（uniquify 改名也能正确覆盖）",
+)
+check(
+    'src="shared/pending-audio.js"' in read("offscreen.html"),
+    "离屏加载待裁剪音频暂存模块",
+)
+check(
+    'id="yr-audio-edit"' in popup_html and "YR_AUD_OPEN_TRIM" in strip_comments(read("audio/popup-audio.js")),
+    "弹窗提供「裁剪最近保存的声音」入口（关掉标签页后可重新进入）",
 )
 
 print()

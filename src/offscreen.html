@@ -11,6 +11,10 @@
     禁止在 HTML 中使用内联脚本（MV3 CSP）。
   -->
   <script src="shared/pending-video.js"></script>
+  <!-- 「录制网页声音」保存成功后也走同一套「保存后裁剪」交接：OPFS + storage.session 元信息 -->
+  <script src="shared/pending-audio.js"></script>
   <script src="offscreen.js"></script>
+  <!-- 「录制网页声音」（纯音频）独立链路：与视频录制状态机互不干扰 -->
+  <script src="audio/recorder.js"></script>
 </body>
 </html>

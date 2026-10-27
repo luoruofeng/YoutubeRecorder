@@ -265,6 +265,108 @@
       background: rgba(0, 0, 0, 0.05);
       color: #5f6368;
     }
+
+    /* ===================== 录制网页声音（纯音频） ===================== */
+    .yr-sep {
+      margin: 16px 0 12px;
+      border: 0;
+      border-top: 1px solid rgba(0, 0, 0, 0.1);
+    }
+    .yr-audio-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .yr-audio-dot {
+      flex: none;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #b0b0b0;
+    }
+    .yr-audio-dot.is-recording {
+      background: #0f9d58;
+      animation: yr-pulse 1.2s ease-in-out infinite;
+    }
+    .yr-audio-dot.is-busy {
+      background: #f29900;
+      animation: yr-pulse 1.2s ease-in-out infinite;
+    }
+    .yr-audio-dot.is-error {
+      background: #e62117;
+    }
+    .yr-audio-title {
+      margin-right: auto;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .yr-audio-timer {
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      color: #8a8a8a;
+    }
+    .yr-audio-format {
+      margin-left: 6px;
+      height: 24px;
+      padding: 0 4px;
+      border: 1px solid rgba(0, 0, 0, 0.18);
+      border-radius: 6px;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .yr-audio-format:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .yr-level {
+      position: relative;
+      height: 6px;
+      margin: 0 0 10px;
+      border-radius: 3px;
+      background: rgba(0, 0, 0, 0.08);
+      overflow: hidden;
+    }
+    .yr-level > i {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 0;
+      border-radius: 3px;
+      background: linear-gradient(90deg, #0f9d58, #34a853);
+      transition: width 0.1s linear;
+    }
+    .yr-btn-audio {
+      background: #0f9d58;
+    }
+    .yr-btn-audio:hover:not(:disabled) {
+      background: #0b8043;
+    }
+    .yr-mt {
+      margin-top: 8px;
+    }
+    .yr-audio-tip {
+      margin-top: 10px;
+    }
+    @media (prefers-color-scheme: dark) {
+      .yr-sep {
+        border-top-color: rgba(255, 255, 255, 0.14);
+      }
+      .yr-level {
+        background: rgba(255, 255, 255, 0.14);
+      }
+      .yr-audio-format {
+        border-color: rgba(255, 255, 255, 0.24);
+      }
+      /* 深色背景下原生下拉选项按系统主题渲染，这里只保证三个字可读 */
+      .yr-audio-format option {
+        color: #111111;
+      }
+    }
   </style>
 </head>
 <body>
@@ -284,6 +386,31 @@
 
   <p id="yr-tip" class="yr-tip">正在检测当前页面…</p>
   <div id="yr-error" class="yr-error" hidden role="status"></div>
+
+  <hr class="yr-sep" />
+
+  <!-- 录制网页声音：独立于上面的视频录制，输出 MP3 / WAV -->
+  <section class="yr-audio" aria-label="录制网页声音">
+    <div class="yr-audio-head">
+      <span id="yr-audio-dot" class="yr-audio-dot"></span>
+      <span class="yr-audio-title">网页声音</span>
+      <span id="yr-audio-timer" class="yr-audio-timer" hidden>00:00</span>
+      <select id="yr-audio-format" class="yr-audio-format" title="输出音频格式">
+        <option value="mp3">MP3</option>
+        <option value="wav">WAV</option>
+      </select>
+    </div>
+    <div class="yr-level" aria-hidden="true"><i id="yr-audio-level"></i></div>
+    <button id="yr-audio-start" class="yr-btn yr-btn-audio" type="button">录制网页声音</button>
+    <button id="yr-audio-stop" class="yr-btn yr-btn-stop yr-mt" type="button" disabled>停止录制</button>
+    <button id="yr-audio-reset" class="yr-btn yr-btn-ghost" type="button" hidden>强制复位</button>
+    <!-- 声音裁剪入口：保存成功后会自动在新标签页打开，这里给「关掉后又想回来修」的兜底 -->
+    <button id="yr-audio-edit" class="yr-btn yr-btn-ghost yr-mt" type="button" hidden>
+      裁剪最近保存的声音
+    </button>
+    <p id="yr-audio-tip" class="yr-tip yr-audio-tip" aria-live="polite">正在检测当前页面…</p>
+    <div id="yr-audio-error" class="yr-error" hidden role="status"></div>
+  </section>
 
   <details class="yr-calib">
     <summary>画面微调（裁剪位置有偏差时校准）</summary>
@@ -307,5 +434,6 @@
   <script src="popup/settings.js"></script>
   <script src="popup/sites-menu.js"></script>
   <script src="popup.js"></script>
+  <script src="audio/popup-audio.js"></script>
 </body>
 </html>
