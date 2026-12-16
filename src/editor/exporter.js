@@ -27,6 +27,22 @@
 window.YRExporter = (() => {
   'use strict';
 
+  /** 兜底保存名：video + 年月日时分秒（video-YYYYMMDD-HHmmss） */
+  function defaultVideoName() {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return (
+      'video-' +
+      now.getFullYear() +
+      pad(now.getMonth() + 1) +
+      pad(now.getDate()) +
+      '-' +
+      pad(now.getHours()) +
+      pad(now.getMinutes()) +
+      pad(now.getSeconds())
+    );
+  }
+
   /** 输出格式候选链（与 offscreen.js 保持一致：mp4(H.264/AAC) 优先，逐级回退 webm） */
   const MIME_CANDIDATES = [
     'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
@@ -271,7 +287,7 @@ window.YRExporter = (() => {
     const blobUrl = opts.blobUrl;
     const startRaw = Number(opts.start) || 0;
     const endRaw = Number(opts.end) || 0;
-    const filename = String(opts.filename || 'video').trim() || 'video';
+    const filename = String(opts.filename || '').trim() || defaultVideoName();
     const originalName = String(opts.originalName || '');
     const wantAudio = !!opts.exportAudio;
     const wantSubtitle = !!opts.exportSubtitle;
@@ -533,7 +549,7 @@ window.YRExporter = (() => {
       const stem =
         filename
           .replace(/\.(mp4|webm|mov|mkv|m4v|avi|mp3|m4a|wav|ogg|weba|aac|flac)$/i, '')
-          .trim() || 'video';
+          .trim() || defaultVideoName();
       const saveName = stem + '.' + ext;
       const conflictAction = isMp4 && originalName && saveName === originalName ? 'overwrite' : 'uniquify';
 

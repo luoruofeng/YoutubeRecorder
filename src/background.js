@@ -1321,6 +1321,12 @@ importScripts('audio/background-audio.js');
         break;
       }
 
+      case 'YR_OPEN_LAST_VIDEO_FOLDER': {
+        // 弹窗里的「打开保存视频的文件夹」：在系统文件管理器中定位最近一次保存的视频
+        openLastVideoFolder(sendResponse || function () {});
+        return true;
+      }
+
       default:
         break;
     }
@@ -1351,6 +1357,59 @@ importScripts('audio/background-audio.js');
       }
     };
     chrome.downloads.onChanged.addListener(onChanged);
+  }
+
+  /**
+   * 打开「最近一次保存的视频」所在文件夹。
+   * 视频与音频 / 字幕都走 chrome.downloads，这里按扩展名筛出视频并取最近的完成记录，
+   * 再用 downloads.show 在操作系统文件管理器中选中该文件（所在文件夹随之打开）。
+   */
+  const VIDEO_FILE_RE = /\.(mp4|webm|mov|mkv|m4v|avi)$/i;
+
+  function openLastVideoFolder(respond) {
+    const done = (ok, message) => {
+      try {
+        respond({ ok: !!ok, message: message || '' });
+      } catch (err) {
+        /* popup 已关闭：忽略回执失败 */
+      }
+    };
+
+    try {
+      chrome.downloads.search({ orderBy: ['-startTime'], limit: 100 }, (items) => {
+        if (chrome.runtime.lastError) {
+          done(false, '读取下载记录失败：' + chrome.runtime.lastError.message);
+          return;
+        }
+        const video = (items || []).find(
+          (item) =>
+            item &&
+            item.state === 'complete' &&
+            VIDEO_FILE_RE.test(String(item.filename || ''))
+        );
+        if (!video) {
+          done(false, '未找到已保存的视频。');
+          return;
+        }
+        try {
+          // downloads.show 在部分 Chrome 版本只接受 downloadId 一个参数，
+          // 传回调会抛 "No matching signature"；新版则返回 Promise，两种都兼容。
+          const shown = chrome.downloads.show(video.id);
+          if (shown && typeof shown.then === 'function') {
+            shown.then(
+              () => done(true, ''),
+              (err) => done(false, '打开文件夹失败：' + String((err && err.message) || err))
+            );
+          } else {
+            done(true, '');
+          }
+        } catch (err) {
+          done(false, '打开文件夹失败：' + String((err && err.message) || err));
+        }
+      });
+    } catch (err) {
+      done(false, '打开文件夹失败：' + String((err && err.message) || err));
+    }
   }
 
   // ===================== 系统通知事件 =====================

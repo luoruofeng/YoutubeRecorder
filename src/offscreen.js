@@ -59,6 +59,8 @@
     video: null, // 隐藏 video（任务 11）
     canvas: null,
     ctx: null,
+    sampleCanvas: null, // DRM 取样专用小画布（willReadFrequently，避免主画布被标记频繁回读）
+    sampleCtx: null,
     frameTimer: 0, // 逐帧驱动定时器 id（离屏无 rAF，改用 setTimeout）
     nextFrameAt: 0, // 下一帧的目标时刻（performance.now 基准，做漂移补偿）
     frameCount: 0, // 裁剪循环已执行轮次（诊断：判断循环是否停摆）
@@ -431,6 +433,13 @@
     const ctx = canvas.getContext('2d', { alpha: false });
     S.canvas = canvas;
     S.ctx = ctx;
+    // DRM 检测要反复 getImageData，但主画布承担 captureStream，不能加
+    // willReadFrequently（会强制 CPU 渲染、拖慢逐帧裁剪）。另建 5x5 取样画布专做回读。
+    const sampleCanvas = document.createElement('canvas');
+    sampleCanvas.width = 5;
+    sampleCanvas.height = 5;
+    S.sampleCanvas = sampleCanvas;
+    S.sampleCtx = sampleCanvas.getContext('2d', { alpha: false, willReadFrequently: true });
 
     // 准备超时兜底（如非播放页 / 无画面上报）；按失败根因给出可操作提示：
     // ① 心跳中断（content 长时间未上报任何矩形）② 有心跳但定位不到可见播放器
@@ -1267,7 +1276,15 @@
   function scheduleDrmCheck() {
     S.drmTimer = window.setTimeout(() => {
       S.drmTimer = null;
-      if (S.phase !== 'recording' || !S.ctx || !S.canvas || S.canvas.width < 8) return;
+      if (
+        S.phase !== 'recording' ||
+        !S.sampleCtx ||
+        !S.sampleCanvas ||
+        !S.canvas ||
+        S.canvas.width < 8
+      ) {
+        return;
+      }
       const w = S.canvas.width;
       const h = S.canvas.height;
       const points = [
@@ -1281,7 +1298,11 @@
       let samples = 0;
       for (const [px, py] of points) {
         try {
-          const data = S.ctx.getImageData(Math.max(0, Math.floor(px) - 2), Math.max(0, Math.floor(py) - 2), 5, 5).data;
+          const sx = Math.max(0, Math.floor(px) - 2);
+          const sy = Math.max(0, Math.floor(py) - 2);
+          // 只把主画布的 5x5 区域拷贝到取样画布，getImageData 全部发生在取样画布上
+          S.sampleCtx.drawImage(S.canvas, sx, sy, 5, 5, 0, 0, 5, 5);
+          const data = S.sampleCtx.getImageData(0, 0, 5, 5).data;
           let local = 0;
           for (let i = 0; i < data.length; i += 4) {
             local += (data[i] + data[i + 1] + data[i + 2]) / 3;

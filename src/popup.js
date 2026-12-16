@@ -41,6 +41,8 @@
     select: document.getElementById('yr-select'),
     reset: document.getElementById('yr-reset'),
     sites: document.getElementById('yr-sites'),
+    openFolder: document.getElementById('yr-open-folder'),
+    folderTip: document.getElementById('yr-folder-tip'),
     settings: document.getElementById('yr-settings'),
     hkHint: document.getElementById('yr-hk-hint'),
     tip: document.getElementById('yr-tip'),
@@ -315,6 +317,29 @@
   if (els.sites) {
     els.sites.addEventListener('click', () => {
       if (window.YRSiteMenu) window.YRSiteMenu.open(siteId);
+    });
+  }
+
+  // 「打开保存视频的文件夹」：由 background 查最近一次完成的视频下载并在系统文件管理器中定位
+  let folderTipTimer = 0;
+  function showFolderTip(text) {
+    if (!els.folderTip) return;
+    els.folderTip.hidden = false;
+    els.folderTip.textContent = text;
+    window.clearTimeout(folderTipTimer);
+    folderTipTimer = window.setTimeout(() => {
+      els.folderTip.hidden = true;
+    }, 4000);
+  }
+
+  if (els.openFolder) {
+    els.openFolder.addEventListener('click', async () => {
+      const resp = await send({ type: 'YR_OPEN_LAST_VIDEO_FOLDER' });
+      if (resp && resp.ok) {
+        showFolderTip('已打开最近保存的视频所在文件夹。');
+      } else {
+        showFolderTip((resp && resp.message) || '未找到已保存的视频。');
+      }
     });
   }
 

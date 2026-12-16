@@ -16,6 +16,25 @@
 
   const dlog = (...args) => console.log('[YR-Editor]', ...args);
 
+  /**
+   * 默认保存名：video + 年月日时分秒（video-YYYYMMDD-HHmmss，如 video-20261216-143025）。
+   * 每次生成都带时间戳，避免连续保存时沿用同一个 video 名字而互相覆盖。
+   */
+  function defaultVideoName() {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return (
+      'video-' +
+      now.getFullYear() +
+      pad(now.getMonth() + 1) +
+      pad(now.getDate()) +
+      '-' +
+      pad(now.getHours()) +
+      pad(now.getMinutes()) +
+      pad(now.getSeconds())
+    );
+  }
+
   const ui = {
     fileName: $('file-name'),
     empty: $('empty'),
@@ -181,13 +200,13 @@
     let name = String(raw == null ? '' : raw).trim();
     name = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_');
     name = name.replace(MEDIA_EXT_RE, '').replace(/[. ]+$/, '');
-    if (!name) name = String(fallback || '').replace(MEDIA_EXT_RE, '').trim() || 'video';
+    if (!name) name = String(fallback || '').replace(MEDIA_EXT_RE, '').trim() || defaultVideoName();
     return name;
   }
 
   /** 把输入框重置为当前视频的默认文件名（不含扩展名，每次载入新视频时调用） */
   function resetNameInput(filename) {
-    const name = normalizeSaveName(filename, 'video');
+    const name = normalizeSaveName(filename, defaultVideoName());
     ui.nameInput.value = name;
     ui.nameOpt.title = '保存时使用的文件名（不含扩展名；视频与音频同名）：' + name;
   }
@@ -514,7 +533,7 @@
       }
     }
     S.blob = blob;
-    S.filename = filename || 'video.mp4';
+    S.filename = filename || defaultVideoName() + '.mp4';
     S.duration = 0;
     S.loaded = false;
     S.filmReady = false;
@@ -1500,7 +1519,7 @@
       const file = ui.picker.files && ui.picker.files[0];
       if (!file) return;
       ui.picker.value = '';
-      loadAndSetup(file, file.name || 'video.mp4');
+      loadAndSetup(file, file.name || defaultVideoName() + '.mp4');
     });
   }
 
@@ -1508,6 +1527,8 @@
     registerVideoEvents();
     wireEvents();
     ui.closeBtn.textContent = '取消';
+    // 文件名输入框默认填入带时间戳的名字；载入已有视频时会被其真实文件名覆盖
+    if (ui.nameInput) ui.nameInput.value = defaultVideoName();
 
     // 「同时保存音频」：读上次选择（默认勾选），再按运行时探测结果修正文案
     if (window.YRAudioExport) {
@@ -1545,7 +1566,7 @@
 
     if (pending && pending.blob) {
       const meta = pending.meta || {};
-      const filename = meta.filename || 'video.mp4';
+      const filename = meta.filename || defaultVideoName() + '.mp4';
       let blob = pending.blob;
       
       // 修复：如果 File 对象丢失了 MIME 类型（OPFS 恢复常态），尝试从元数据修复
